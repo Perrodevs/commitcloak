@@ -296,6 +296,25 @@ class CommitCloakTest(unittest.TestCase):
         self.assertIn({"email": OTHER, "commits": 0, "tags": 1},
                       json.loads(data)["repositories"][0]["emails"])
 
+    def test_find_history_opt_in(self):
+        old = self.local / "old.txt"
+        old.write_bytes(b"GRID-42\nGRID-42\n")
+        (self.local / "raw.bin").write_bytes(b"\0GRID-42")
+        commit(self.local, NEW, "base")
+        oid = git(self.local, "rev-parse", "HEAD")
+        old.unlink()
+        commit(self.local, NEW, "remove")
+        args = ("scan", str(self.local), "--find", "grid-42")
+        self.assertEqual(self.run_tool(*args)[0], 0)
+        code, output = self.run_tool(*args, "--history")
+        self.assertEqual(code, 1)
+        self.assertIn(oid[:10] + ":old.txt:1", output)
+        self.assertNotIn("GRID-42", output)
+        _, output = self.run_tool(*args, "--history", "--json")
+        hit = json.loads(output)["repositories"][0]["matches"][0]
+        self.assertEqual(hit["history_lines"], 2)
+        self.assertEqual(self.run_tool("scan", str(self.local), "--history")[0], 2)
+
     def test_clean_empty_remote(self):
         code, output = self.clean()
         self.assertEqual(code, 0, output)
