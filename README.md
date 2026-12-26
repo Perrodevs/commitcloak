@@ -18,42 +18,32 @@ curl -O https://raw.githubusercontent.com/Perrodevs/commitcloak/main/commitcloak
 
 ## Scan
 
-Check one repository, or a folder that contains several:
+Check one repository or a folder containing several. The default is the current directory.
 
 ```sh
-python3 commitcloak.py scan ~/Projects
+python3 commitcloak.py scan .
+python3 commitcloak.py scan . --find "zone-42" --find "grid+7" --json
 ```
 
-```text
-my-app
-  email     pe***@gmail.com in 32 commits
-  username  alice in docs/setup.md:12
-  location  photos/beach.jpg
+- Checks author and committer emails on local branches and tags. Skips noreply addresses and some example domains.
+- Checks files in the current commit (`HEAD`) for home-directory usernames and JPEG GPS data. Uncommitted changes are excluded.
+- Each `--find` searches for literal text, ignoring case, in text files at `HEAD` and commit messages on those branches and tags. `find #1` means the first term. The report counts matching lines and commits and gives one location of each kind without printing their contents.
+- By default you see up to three addresses per repository and only your own username. Use `--all` to include the rest. Use `--show` to reveal addresses. Check filenames and usernames before sharing a report.
+- `--json` applies the same filters. `checked` counts detected repositories, including empty ones. `exposed` counts those with findings and `repositories` lists their details. In `matches`, `index` starts at 1.
 
-8 repositories checked, 1 with something to review.
-```
-
-| It looks for | Where |
-| --- | --- |
-| Email addresses | Authors and committers of every branch and tag |
-| Your computer's username | Paths like `/Users/alice` in the current files |
-| Where a photo was taken | GPS data in the current JPEG files |
-
-Emails are masked so you can share the report. Add `--show` to see them.
-
-The report lists up to three emails per repository, which can belong to other contributors, and only your own username. Add `--all` to see everything.
+The exit code for `scan` is 0 for no findings, 1 for findings and 2 for usage or handled errors. Diagnostics go to stderr.
 
 ## Clean
 
-Replace your address in a repository you own:
+Set the variables to your repository URL, old address and private GitHub address. Preview the rewrite first.
 
 ```sh
-python3 commitcloak.py clean https://github.com/you/my-app \
-  --email you@gmail.com \
-  --to 123456+you@users.noreply.github.com
+python3 commitcloak.py clean "$REMOTE_URL" \
+  --email "$OLD_EMAIL" \
+  --to "$NOREPLY_EMAIL" --dry-run
 ```
 
-You can find your private GitHub address in [your email settings](https://github.com/settings/emails). Add `--dry-run` to see the result without pushing.
+You can find your private GitHub address in [your email settings](https://github.com/settings/emails). Remove `--dry-run` only when ready to confirm the push.
 
 CommitCloak then:
 
@@ -61,7 +51,7 @@ CommitCloak then:
 2. Replaces the email in commits, tags and commit messages, such as `Co-authored-by` lines.
 3. Checks that the files in every branch and tag are identical.
 4. Asks you to type the repository name before it pushes.
-5. Stops if someone pushed new work in the meantime.
+5. Pushes atomically with `--force-with-lease`. If an affected remote ref changed, the push stops.
 
 ### Before you clean
 
@@ -70,11 +60,16 @@ CommitCloak then:
 - **GitHub keeps some copies.** Old commits can stay reachable by direct link, in forks and in pull requests. Ask [GitHub Support](https://support.github.com/contact) to remove them.
 - **It doesn't look for passwords or API keys.** Use [Gitleaks](https://github.com/gitleaks/gitleaks) for that, and revoke any key you published.
 
-## Stop new leaks
+## Prevent new leaks
+
+From the repository, configure your GitHub private address and install the local hook.
 
 ```sh
-git config --global user.email "123456+you@users.noreply.github.com"
+git config user.email "$NOREPLY_EMAIL"
+python3 commitcloak.py guard .
 ```
+
+The `pre-commit` hook requires both author and committer to use `@users.noreply.github.com`. It refuses existing hooks and custom `core.hooksPath` settings. Run `python3 commitcloak.py guard . --remove` to remove an unchanged copy. This local check can be bypassed with `--no-verify`. Install it separately in each clone.
 
 ## Test
 

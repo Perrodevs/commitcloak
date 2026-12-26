@@ -18,29 +18,34 @@ curl -O https://raw.githubusercontent.com/Perrodevs/commitcloak/main/commitcloak
 
 ## Revisar
 
-Revisa un repositorio o una carpeta que tenga varios:
+Revisa un repositorio o una carpeta con varios repositorios. La carpeta por defecto es la actual.
 
 ```sh
-python3 commitcloak.py scan ~/Proyectos
+python3 commitcloak.py scan .
+python3 commitcloak.py scan . --find "zone-42" --find "grid+7" --json
 ```
 
-Busca correos en los commits, tu nombre de usuario en rutas como `/Users/ana` y fotos JPEG que guardan el lugar donde se tomaron. Los correos salen tapados para que puedas compartir el reporte. Agrega `--show` para verlos completos.
+- Busca correos de autores y committers en ramas locales y etiquetas. Omite direcciones noreply y algunos dominios de ejemplo.
+- Revisa los archivos del último commit (`HEAD`) en busca de rutas de usuario y fotos JPEG con GPS. Los cambios sin commit quedan fuera.
+- Cada `--find` busca texto literal sin distinguir mayúsculas en los archivos de texto de `HEAD` y en los mensajes de commit de esas ramas y etiquetas. `find #1` corresponde al primer término. Muestra cuántas líneas y commits coinciden y un ejemplo de cada tipo, sin imprimir el contenido.
+- Por defecto muestra hasta tres correos por repositorio y solo tu usuario. `--all` incluye los demás. `--show` revela los correos. Revisa los nombres de archivos y usuarios antes de compartir el reporte.
+- `--json` conserva esos filtros. `checked` cuenta los repositorios detectados, incluidos los vacíos. `exposed` cuenta los que tienen hallazgos y `repositories` contiene sus detalles. En `matches`, `index` empieza en 1.
 
-El reporte muestra hasta tres correos por repositorio, que pueden ser de otros colaboradores, y solo tu propio nombre de usuario. Agrega `--all` para ver todo.
+El código de salida de `scan` es 0 sin hallazgos, 1 con hallazgos y 2 para errores de uso o errores gestionados. Los errores se escriben en stderr.
 
 ## Limpiar
 
-Reemplaza tu correo en un repositorio tuyo:
+Define las variables con la URL de tu repositorio, tu correo anterior y tu dirección privada de GitHub. Simula el cambio primero.
 
 ```sh
-python3 commitcloak.py clean https://github.com/tu-usuario/mi-app \
-  --email tu-correo@gmail.com \
-  --to 123456+tu-usuario@users.noreply.github.com
+python3 commitcloak.py clean "$REMOTE_URL" \
+  --email "$OLD_EMAIL" \
+  --to "$NOREPLY_EMAIL" --dry-run
 ```
 
-Tu correo privado de GitHub está en [los ajustes de correo](https://github.com/settings/emails). Agrega `--dry-run` para ver el resultado sin subir nada.
+Tu correo privado de GitHub está en [los ajustes de correo](https://github.com/settings/emails). Quita `--dry-run` cuando quieras confirmar el envío.
 
-Antes de subir los cambios, guarda un respaldo en `~/commitcloak-backups`, comprueba que los archivos sean idénticos y te pide escribir el nombre del repositorio.
+Antes de subir los cambios, guarda un respaldo en `~/commitcloak-backups`, comprueba que los archivos sean idénticos y te pide escribir el nombre del repositorio. Actualiza las ramas y etiquetas afectadas en un envío atómico con `--force-with-lease`. Si cambiaron en el remoto, el envío se cancela.
 
 ### Antes de limpiar
 
@@ -48,6 +53,23 @@ Antes de subir los cambios, guarda un respaldo en `~/commitcloak-backups`, compr
 - **Las copias viejas regresan el correo** si subes cambios desde ellas.
 - **GitHub guarda algunas copias.** Los commits viejos pueden seguir abriendo con su enlace directo, en forks y en pull requests. Pide al [soporte de GitHub](https://support.github.com/contact) que los quite.
 - **No busca contraseñas ni claves de API.** Para eso usa [Gitleaks](https://github.com/gitleaks/gitleaks) y revoca cualquier clave que hayas publicado.
+
+## Prevenir nuevos commits con correo personal
+
+Desde el repositorio, configura tu dirección privada de GitHub e instala el hook local.
+
+```sh
+git config user.email "$NOREPLY_EMAIL"
+python3 commitcloak.py guard .
+```
+
+El hook `pre-commit` exige que autor y committer usen `@users.noreply.github.com`. No sobrescribe hooks ni admite `core.hooksPath` personalizado. Para quitarlo usa `python3 commitcloak.py guard . --remove`. Solo elimina una copia intacta. Es una protección local que se puede omitir con `--no-verify`. Cada clon necesita su propia instalación.
+
+## Pruebas
+
+```sh
+python3 -m unittest discover tests
+```
 
 ## Licencia
 
