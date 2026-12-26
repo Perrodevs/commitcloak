@@ -11,9 +11,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import commitcloak
 
-OLD = "private.person@mail.test"
+OLD = "private.person@mail.dev"
 NEW = "123+person@users.noreply.github.com"
-OTHER = "friend@mail.test"
+OTHER = "friend@mail.dev"
 
 
 def git(folder, *args):
@@ -52,6 +52,7 @@ class CommitCloakTest(unittest.TestCase):
     def run_tool(self, *args, answer=""):
         output = io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output), \
+                mock.patch("getpass.getuser", return_value="alice"), \
                 mock.patch("builtins.input", return_value=answer):
             code = commitcloak.main(list(args))
         return code, output.getvalue()
@@ -64,7 +65,7 @@ class CommitCloakTest(unittest.TestCase):
         commit(self.local, OLD, "one")
         code, output = self.run_tool("scan", str(self.root / "work"))
         self.assertEqual(code, 1)
-        self.assertIn("pr***@mail.test in 1 commit", output)
+        self.assertIn("pr***@mail.dev in 1 commit", output)
         self.assertNotIn(OLD, output)
 
     def test_scan_reports_usernames_and_photo_locations(self):
@@ -74,7 +75,7 @@ class CommitCloakTest(unittest.TestCase):
         commit(self.local, NEW, "one")
         code, output = self.run_tool("scan", str(self.local))
         self.assertEqual(code, 1)
-        self.assertIn("/Users/alice in notes.md:1", output)
+        self.assertIn("alice in notes.md:1", output)
         self.assertNotIn("example", output)
         self.assertIn("beach.jpg", output)
         self.assertNotIn("logo.jpg", output)
@@ -84,7 +85,22 @@ class CommitCloakTest(unittest.TestCase):
         commit(self.local, NEW, "one")
         code, output = self.run_tool("scan", str(self.root / "work"))
         self.assertEqual(code, 1)
-        self.assertIn("/Users/alice in a:b.txt:1", output)
+        self.assertIn("alice in a:b.txt:1", output)
+
+    def test_scan_is_short_unless_all_is_used(self):
+        (self.local / "log.txt").write_text("/Users/alice/a\n/Users/alice/b\n/home/someone/c\n")
+        for number in range(5):
+            commit(self.local, f"p{number}@mail.dev", str(number))
+        commit(self.local, "bot@fixture.invalid", "bot")
+        _, output = self.run_tool("scan", str(self.local))
+        self.assertIn("alice in log.txt:1 and 1 more", output)
+        self.assertNotIn("someone", output)
+        self.assertEqual(output.count("email "), 3)
+        self.assertIn("and 2 more", output)
+        _, output = self.run_tool("scan", str(self.local), "--all")
+        self.assertIn("someone in log.txt:3", output)
+        self.assertEqual(output.count("email "), 5)
+        self.assertNotIn("invalid", output)
 
     def test_scan_passes_clean_repositories(self):
         commit(self.local, NEW, "one")
