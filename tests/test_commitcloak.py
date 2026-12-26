@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -336,6 +337,60 @@ class CommitCloakTest(unittest.TestCase):
         for domain in ("*.invalid", "a.invalid|.*", "bad'quote.invalid", "a..invalid", "-a.invalid"):
             self.assertEqual(self.run_tool("guard", str(self.local), "--allow=" + domain)[0], 2)
         self.assertFalse((self.local / ".git" / "hooks" / "pre-commit").exists())
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "ssh-keygen unavailable")
+    def test_clean_real_ssh_signatures(self):
+        key = self.root / "ephemeral"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "fixture",
+                        "-f", str(key)], check=True)
+        allowed = self.root / "allowed"
+        allowed.write_bytes(b"fixture " + key.with_suffix(".pub").read_bytes())
+        for field, value in [("user.name", "Fixture"), ("user.email", NEW), ("gpg.format", "ssh"),
+                             ("user.signingkey", key.as_posix()),
+                             ("gpg.ssh.allowedSignersFile", allowed.as_posix())]:
+            git(self.local, "config", field, value)
+        commit(self.local, NEW, "base")
+        git(self.local, "checkout", "-qb", "side")
+        git(self.local, "-c", f"user.email={OLD}", "commit", "-S", "--allow-empty", "-m", "signed")
+        git(self.local, "verify-commit", "HEAD")
+        git(self.local, "-c", f"user.email={OLD}", "tag", "-s", "signed", "-m", "annotation")
+        git(self.local, "verify-tag", "signed")
+        git(self.local, "checkout", "-q", "main")
+        git(self.local, "merge", "--no-ff", "-m", "merge", "signed")
+        self.assertIn("mergetag ", git(self.local, "cat-file", "commit", "main"))
+        self.push()
+        code, output = self.clean()
+        self.assertEqual(code, 0, output)
+        for kind, ref in [("commit", "main"), ("commit", "side"), ("tag", "signed")]:
+            raw = git(self.remote, "cat-file", kind, ref)
+            self.assertNotIn("SSH SIGNATURE", raw)
+            self.assertNotIn("mergetag ", raw)
+            self.assertNotIn(OLD, raw)
+        self.assertEqual(git(self.remote, "rev-parse", "main^2"),
+                         git(self.remote, "rev-parse", "signed^{commit}"))
+        self.assertEqual(git(self.remote, "fsck", "--strict", "--no-dangling"), "")
+
+    def test_clean_rejects_intervening_push_atomically(self):
+        commit(self.local, OLD, "base")
+        git(self.local, "tag", "keep")
+        self.push()
+        original = git(self.remote, "rev-parse", "keep")
+
+        def advance_remote(prompt):
+            commit(self.local, NEW, "other push")
+            git(self.local, "push", "origin", "main")
+            return "demo"
+
+        with mock.patch("builtins.input", side_effect=advance_remote) as prompt, \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            code = commitcloak.main(["clean", str(self.remote), "--email", OLD, "--to", NEW,
+                                     "--backup", str(self.root / "backup")])
+        prompt.assert_called_once()
+        self.assertEqual(code, 2, err.getvalue())
+        self.assertIn("rejected", err.getvalue())
+        self.assertEqual(git(self.remote, "rev-parse", "main"), git(self.local, "rev-parse", "main"))
+        self.assertNotEqual(original, git(self.remote, "rev-parse", "main"))
+        self.assertEqual(git(self.remote, "rev-parse", "keep"), original)
 
     def test_clean_empty_remote(self):
         code, output = self.clean()
