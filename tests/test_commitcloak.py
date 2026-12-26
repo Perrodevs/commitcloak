@@ -79,6 +79,13 @@ class CommitCloakTest(unittest.TestCase):
         self.assertIn("beach.jpg", output)
         self.assertNotIn("logo.jpg", output)
 
+    def test_scan_handles_unusual_line_separators_and_file_names(self):
+        (self.local / "a:b.txt").write_bytes("one\r/Users/alice/app\x0ctwo\u2028three\n".encode())
+        commit(self.local, NEW, "one")
+        code, output = self.run_tool("scan", str(self.root / "work"))
+        self.assertEqual(code, 1)
+        self.assertIn("/Users/alice in a:b.txt:1", output)
+
     def test_scan_passes_clean_repositories(self):
         commit(self.local, NEW, "one")
         self.assertEqual(self.run_tool("scan", str(self.local))[0], 0)
