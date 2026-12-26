@@ -272,11 +272,11 @@ def rewrite(repo, emails, replacement):
         elif not any(parent in new_ids for parent in parents):
             continue
         header, _, message = original.partition(b"\n\n")
-        kept, signature = [], False
+        kept, skip = [], False
         for field in header.split(b"\n"):
-            # the old signature can't match the new commit
-            signature = field.startswith(b"gpgsig") or (signature and field.startswith(b" "))
-            if signature:
+            # Embedded tags and signatures describe the original history.
+            skip = field.startswith((b"gpgsig", b"mergetag ")) or (skip and field.startswith(b" "))
+            if skip:
                 continue
             key, _, value = field.partition(b" ")
             if key == b"parent":

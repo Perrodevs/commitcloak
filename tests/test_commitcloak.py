@@ -235,6 +235,15 @@ class CommitCloakTest(unittest.TestCase):
         self.assertNotIn("not in this repository", output)
         self.assertNotIn(OLD, git(self.remote, "cat-file", "commit", "main"))
 
+    def test_clean_drops_stale_mergetag(self):
+        self.merge_with_annotation(OTHER, OLD)
+        code, output = self.clean()
+        self.assertEqual(code, 0, output)
+        raw = git(self.remote, "cat-file", "commit", "main")
+        self.assertNotIn("mergetag ", raw)
+        self.assertNotIn("annotation", raw)
+        self.assertEqual(git(self.remote, "rev-parse", "main^2"), git(self.remote, "rev-parse", "side"))
+
     def test_clean_empty_remote(self):
         code, output = self.clean()
         self.assertEqual(code, 0, output)
