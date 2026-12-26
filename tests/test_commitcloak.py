@@ -282,6 +282,20 @@ class CommitCloakTest(unittest.TestCase):
             prompt.assert_not_called()
             self.assertEqual(git(self.remote, "show-ref"), before)
 
+    def test_scan_extra_identities(self):
+        self.merge_with_annotation(OLD, NEW)
+        git(self.local, "-c", "user.name=Fixture", "-c", f"user.email={OTHER}",
+            "tag", "-a", "check", "-m", "annotation")
+        commit(self.local, NEW, f"change\n\nCo-Authored-By: Fixture <{OLD}>\nCo-authored-by: Fixture <{OLD}>")
+        code, output = self.run_tool("scan", str(self.local))
+        self.assertEqual(code, 1)
+        self.assertNotIn(OTHER, output)
+        self.assertIn("in 1 tag", output)
+        self.assertIn("in 2 commits", output)
+        _, data = self.run_tool("scan", str(self.local), "--json", "--show")
+        self.assertIn({"email": OTHER, "commits": 0, "tags": 1},
+                      json.loads(data)["repositories"][0]["emails"])
+
     def test_clean_empty_remote(self):
         code, output = self.clean()
         self.assertEqual(code, 0, output)

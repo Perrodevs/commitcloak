@@ -63,12 +63,19 @@ def find_repos(folder):
 
 
 def exposed_emails(repo):
-    emails = Counter()
-    for line in text(repo, "log", "--branches", "--tags", "--format=%ae%x00%ce").split("\n"):
-        for email in set(line.split("\0")):
+    totals, tags = Counter(), Counter()
+    for _, kind, raw in history_objects(repo):
+        header, _, body = raw.partition(b"\n\n")
+        addresses = re.findall(rb"^(?:author|committer| ?tagger) [^\n<]*<([^<>\n]+)>", header, re.M)
+        if kind == b"commit":
+            addresses += re.findall(rb"^Co-authored-by:[ \t]*[^\n<]*<([^<>\n]+)>", body, re.I | re.M)
+        for address in dict.fromkeys(addresses):
+            email = address.decode("utf-8", "replace")
             if "@" in email and not NOREPLY.search(email):
-                emails[email] += 1
-    return emails
+                totals[email] += 1
+                if kind == b"tag":
+                    tags[email] += 1
+    return totals.most_common(), tags
 
 
 def home_paths(repo):
@@ -135,7 +142,7 @@ def display_path(value, show):
 
 
 def repo_report(repo, root, args):
-    emails = exposed_emails(repo).most_common()
+    emails, tags = exposed_emails(repo)
     shown = emails if args.all else emails[:SHOWN_EMAILS]
     mine = getpass.getuser().lower()
     users = [{"username": name, "first_line": display_path(places[0], args.show), "lines": len(places)}
@@ -148,7 +155,8 @@ def repo_report(repo, root, args):
     if shown or users or photos or matches:
         return {
             "repository": display_path(repo.name if repo == root else str(repo.relative_to(root)), args.show),
-            "emails": [{"email": email if args.show else mask(email), "commits": count}
+            "emails": [{"email": email if args.show else mask(email), "commits": count - tags[email],
+                        **({"tags": tags[email]} if tags[email] else {})}
                        for email, count in shown],
             "hidden_emails": len(emails) - len(shown),
             "usernames": users,
@@ -160,7 +168,10 @@ def repo_report(repo, root, args):
 def report_lines(report):
     for entry in report["emails"]:
         count = entry["commits"]
-        yield f"email     {entry['email']} in {count} commit{'s' * (count != 1)}"
+        parts = [f"{count} commit{'s' * (count != 1)}"] if count else []
+        if entry.get("tags"):
+            parts.append(f"{entry['tags']} tag{'s' * (entry['tags'] != 1)}")
+        yield f"email     {entry['email']} in " + ", ".join(parts)
     if report["hidden_emails"]:
         yield f"          and {report['hidden_emails']} more"
     for user in report["usernames"]:
