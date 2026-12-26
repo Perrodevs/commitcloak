@@ -32,7 +32,7 @@ class CloakError(Exception):
 
 
 def git(repo, *args, data=None):
-    result = subprocess.run(["git", "-C", str(repo), *args], input=data, capture_output=True)
+    result = subprocess.run(["git", "--no-replace-objects", "-C", str(repo), *args], input=data, capture_output=True)
     if result.returncode:
         raise CloakError(result.stderr.decode("utf-8", "replace").strip() or f"git {args[0]} failed")
     return result.stdout
@@ -276,6 +276,14 @@ def objects(repo, ids):
             offset = end + 1
 
 
+def history_objects(repo):
+    ids = text(repo, "rev-list", "--objects", "--no-object-names", "--filter=tree:0",
+               "--branches", "--tags", "--").splitlines()
+    for oid, kind, raw in objects(repo, ids):
+        if kind in (b"commit", b"tag"):
+            yield oid, kind, raw
+
+
 def check_other_refs(repo, pattern):
     affected = []
     for ref in text(repo, "for-each-ref", "--format=%(refname)").splitlines():
@@ -332,6 +340,9 @@ def rewrite(repo, emails, replacement):
                 raise CloakError(f"the files of {ref} would change, nothing was pushed")
             git(repo, "update-ref", ref, new, old)
             changed[ref] = (old, new)
+    for oid, kind, raw in history_objects(repo):
+        if pattern.search(raw):
+            raise CloakError(f"verification failed: email remains in {kind.decode()} {oid[:10]}, nothing was pushed")
     return changed, len(leaking)
 
 

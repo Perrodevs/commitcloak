@@ -260,6 +260,28 @@ class CommitCloakTest(unittest.TestCase):
         self.assertNotIn(OLD, output)
         self.assertEqual(git(self.remote, "notes", "show", "main"), OLD)
 
+    def test_clean_verifies_rewritten_objects_before_confirmation(self):
+        commit(self.local, NEW, "base")
+        git(self.local, "-c", "user.name=Fixture", "-c", f"user.email={OLD}",
+            "tag", "-a", "check", "-m", "annotation")
+        self.push()
+        for target in ("tag", "commit"):
+            if target == "commit":
+                git(self.local, "push", "origin", ":refs/tags/check")
+                git(self.local, "tag", "-d", "check")
+                commit(self.local, OLD, "private")
+                commit(self.local, NEW, "tip")
+                self.push()
+            before = git(self.remote, "show-ref")
+            with mock.patch("builtins.input", return_value="demo") as prompt, \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                code = commitcloak.main(["clean", str(self.remote), "--email", OLD, "--to", "x" + OLD,
+                                         "--backup", str(self.root / "backup")])
+            self.assertEqual(code, 2, target)
+            self.assertIn("verification", err.getvalue())
+            prompt.assert_not_called()
+            self.assertEqual(git(self.remote, "show-ref"), before)
+
     def test_clean_empty_remote(self):
         code, output = self.clean()
         self.assertEqual(code, 0, output)
