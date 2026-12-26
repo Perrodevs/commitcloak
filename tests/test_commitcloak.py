@@ -117,6 +117,46 @@ class CommitCloakTest(unittest.TestCase):
         commit(self.local, NEW, "one")
         self.assertEqual(self.run_tool("scan", str(self.local))[0], 0)
 
+    def test_clean_empty_remote(self):
+        code, output = self.clean()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(git(self.remote, "for-each-ref"), "")
+
+    def test_clean_nested_annotations(self):
+        commit(self.local, OLD, "base")
+        for name, target in [("inner", "HEAD"), ("outer", "inner")]:
+            git(self.local, "-c", "user.name=Fixture", "-c", f"user.email={OTHER}",
+                "tag", "-a", name, target, "-m", name)
+        self.push()
+        code, output = self.clean()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(git(self.remote, "rev-parse", "outer^{commit}"),
+                         git(self.remote, "rev-parse", "main"))
+        self.assertIn(git(self.remote, "rev-parse", "inner"),
+                      git(self.remote, "cat-file", "tag", "outer"))
+
+    def test_clean_signed_merge_and_legacy_message(self):
+        commit(self.local, NEW, "base")
+        git(self.local, "checkout", "-qb", "side")
+        commit(self.local, OLD, "side")
+        git(self.local, "checkout", "-q", "main")
+        git(self.local, "-c", "user.name=Fixture", "-c", f"user.email={NEW}",
+            "merge", "--no-ff", "-m", "merge", "side")
+        head = git(self.local, "cat-file", "commit", "HEAD").split("\n\n")[0]
+        raw = (head.encode() + b"\nencoding ISO-8859-1\ngpgsig -----BEGIN SSH SIGNATURE-----\n"
+               b" fixture\n -----END SSH SIGNATURE-----\n\ncaf\xe9 " + OLD.encode() + b"\n")
+        oid = commitcloak.git(self.local, "hash-object", "-t", "commit", "-w", "--stdin", data=raw)
+        git(self.local, "update-ref", "refs/heads/main", oid.decode().strip())
+        self.push()
+        code, output = self.clean()
+        self.assertEqual(code, 0, output)
+        result = commitcloak.git(self.remote, "cat-file", "commit", "main")
+        self.assertNotIn(b"gpgsig", result)
+        self.assertNotIn(b"fixture\n ", result)
+        self.assertTrue(result.endswith(b"caf\xe9 " + NEW.encode() + b"\n"))
+        self.assertEqual(git(self.remote, "rev-parse", "main^2"), git(self.remote, "rev-parse", "side"))
+        self.assertEqual(git(self.remote, "rev-parse", "main^1"), git(self.local, "rev-parse", "main^1"))
+
     def test_clean_replaces_the_email_everywhere(self):
         commit(self.local, OTHER, "base")
         base = git(self.local, "rev-parse", "HEAD")

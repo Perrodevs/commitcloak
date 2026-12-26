@@ -167,6 +167,23 @@ def scan(args):
 
 # Clean
 
+def rewrite_tag(repo, oid, new_ids, pattern, replacement):
+    """Follow annotations even when the inner tag has no ref of its own."""
+    if oid in new_ids:
+        return new_ids[oid]
+    raw = git(repo, "cat-file", "tag", oid)
+    first, rest = raw.split(b"\n", 1)
+    target = first.split()[1].decode()
+    if rest.startswith(b"type tag\n"):
+        rewrite_tag(repo, target, new_ids, pattern, replacement)
+    if target not in new_ids and not pattern.search(rest):
+        return None
+    rest = re.sub(rb"^-----BEGIN (PGP|SSH) SIGNATURE-----.*", b"", rest, flags=re.M | re.S)
+    raw = b"object " + new_ids.get(target, target).encode() + b"\n" + pattern.sub(replacement.encode(), rest)
+    new_ids[oid] = git(repo, "hash-object", "-t", "tag", "-w", "--stdin", data=raw).decode().strip()
+    return new_ids[oid]
+
+
 def rewrite(repo, emails, replacement):
     """Replace emails in every commit and tag. Returns {ref: (old id, new id)}."""
     pattern = re.compile(b"|".join(re.escape(email.encode()) for email in emails), re.I)
@@ -205,13 +222,7 @@ def rewrite(repo, emails, replacement):
         ref, kind, old = line.rsplit(" ", 2)
         new = new_ids.get(old)
         if kind == "tag":
-            raw = git(repo, "cat-file", "tag", old)
-            target = raw.split(b"\n", 1)[0].split()[1].decode()
-            if target in new_ids or pattern.search(raw):
-                raw = raw.replace(target.encode(), new_ids.get(target, target).encode(), 1)
-                raw = re.sub(rb"-----BEGIN (PGP|SSH) SIGNATURE-----.*", b"", raw, flags=re.S)
-                raw = pattern.sub(replacement.encode(), raw)
-                new = git(repo, "hash-object", "-t", "tag", "-w", "--stdin", data=raw).decode().strip()
+            new = rewrite_tag(repo, old, new_ids, pattern, replacement)
         if new:
             before, after = (text(repo, "rev-parse", f"{item}^{{tree}}") for item in (old, new))
             if before != after:
