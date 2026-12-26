@@ -175,6 +175,40 @@ class CommitCloakTest(unittest.TestCase):
         self.assertEqual(len(repo["emails"]), 4)
         self.assertEqual(repo["hidden_emails"], 0)
 
+    def test_guard_install_enforce_remove(self):
+        args = ("guard", str(self.local))
+        self.assertEqual(self.run_tool(*args)[0], 0)
+        self.assertEqual(self.run_tool(*args)[0], 2)
+        for author, committer in [(OLD, NEW), (NEW, OLD), (NEW, "noreply@fixture.invalid")]:
+            with mock.patch.dict(os.environ, GIT_AUTHOR_EMAIL=author, GIT_COMMITTER_EMAIL=committer):
+                with self.assertRaises(subprocess.CalledProcessError) as error:
+                    commit(self.local, NEW, "blocked")
+                self.assertIn("CommitCloak", error.exception.stderr)
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            git(self.local, "-c", "user.name=Fixture", "-c", f"user.email={NEW}",
+                "commit", "--allow-empty", "--author", f"Fixture <{OLD}>", "-m", "blocked")
+        self.assertIn("CommitCloak", error.exception.stderr)
+        commit(self.local, NEW, "allowed")
+        self.assertEqual(self.run_tool(*args, "--remove")[0], 0)
+        commit(self.local, OLD, "allowed")
+        self.assertEqual(git(self.local, "rev-list", "--count", "HEAD"), "2")
+
+    def test_guard_preserves_existing_and_edited_hooks(self):
+        hook = self.local / ".git" / "hooks" / "pre-commit"
+        args = ("guard", str(self.local))
+        hook.parent.mkdir(exist_ok=True)
+        for data in (b"custom", commitcloak.GUARD + b"# edited"):
+            hook.write_bytes(data)
+            self.assertEqual(self.run_tool(*args)[0], 2)
+            self.assertEqual(self.run_tool(*args, "--remove")[0], 2)
+            self.assertEqual(hook.read_bytes(), data)
+
+    def test_guard_refuses_custom_paths_and_bare_repos(self):
+        git(self.local, "config", "core.hooksPath", "shared")
+        for repo in (self.local, self.remote, self.root):
+            self.assertEqual(self.run_tool("guard", str(repo))[0], 2)
+        self.assertFalse((self.local / "shared").exists())
+
     def test_scan_passes_clean_repositories(self):
         commit(self.local, NEW, "one")
         self.assertEqual(self.run_tool("scan", str(self.local))[0], 0)

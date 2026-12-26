@@ -367,6 +367,54 @@ def clean(args):
     return 0
 
 
+# Guard
+
+GUARD = br"""#!/bin/sh
+# CommitCloak pre-commit
+for role in GIT_AUTHOR_IDENT GIT_COMMITTER_IDENT
+do
+    ident=$(git var "$role") || exit 1
+    email=${ident##*<}
+    email=${email%%>*}
+    if ! printf '%s\n' "$email" | grep -Eiq '^[^@[:space:]]+@users\.noreply\.github\.com$'
+    then
+        echo "CommitCloak: use a GitHub noreply address for both author and committer." >&2
+        exit 1
+    fi
+done
+"""
+
+
+def guard(args):
+    repo = Path(args.folder).expanduser()
+    if text(repo, "rev-parse", "--is-inside-work-tree").strip() != "true":
+        raise CloakError("guard requires a working tree")
+    config = subprocess.run(["git", "-C", str(repo), "config", "--get", "core.hooksPath"],
+                            capture_output=True)
+    if config.returncode != 1:
+        raise CloakError("guard requires the default Git hooks directory")
+    hook = repo / text(repo, "rev-parse", "--git-path", "hooks/pre-commit").rstrip("\n")
+    try:
+        if hook.parent.is_symlink() or hook.is_symlink():
+            raise CloakError("refusing to modify a symlinked hook or hooks directory")
+        if args.remove:
+            if not hook.is_file() or hook.read_bytes() != GUARD:
+                raise CloakError("no unmodified CommitCloak hook found")
+            hook.unlink()
+            print("Removed CommitCloak pre-commit hook.")
+        else:
+            hook.parent.mkdir(exist_ok=True)
+            with hook.open("xb") as stream:
+                stream.write(GUARD)
+            hook.chmod(0o755)
+            print("Installed CommitCloak pre-commit hook.")
+    except FileExistsError:
+        raise CloakError("a pre-commit hook already exists")
+    except OSError as error:
+        raise CloakError(f"could not update pre-commit hook: {error.strerror}") from error
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="commitcloak", description=__doc__)
     parser.add_argument("--version", action="version", version=__version__)
@@ -388,6 +436,11 @@ def main(argv=None):
     command.add_argument("--backup", default="~/commitcloak-backups", help="where to save the original history")
     command.add_argument("--dry-run", action="store_true", help="do everything except push")
     command.set_defaults(run=clean)
+
+    command = commands.add_parser("guard", help="install a GitHub noreply pre-commit hook")
+    command.add_argument("folder", nargs="?", default=".", help="local working tree")
+    command.add_argument("--remove", action="store_true", help="remove an unchanged CommitCloak hook")
+    command.set_defaults(run=guard)
 
     args = parser.parse_args(argv)
     try:
