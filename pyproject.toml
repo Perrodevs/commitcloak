@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "commitcloak"
+description = "Find and remove the personal data your git history gives away"
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "MIT" }
+dynamic = ["version"]
+
+[project.scripts]
+commitcloak = "commitcloak:main"
+
+[project.urls]
+Source = "https://github.com/Perrodevs/commitcloak"
+
+[tool.setuptools]
+py-modules = ["commitcloak"]
+
+[tool.setuptools.dynamic]
+version = { attr = "commitcloak.__version__" }

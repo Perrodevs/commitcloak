@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""CommitCloak: find and remove the personal data your git history gives away."""
+
+import argparse
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from collections import Counter
+from pathlib import Path
+
+__version__ = "0.1.0"
+
+NOREPLY = re.compile(r"(^|[@.])(noreply|no-reply)([@.]|$)|@(localhost|example\.(com|org|net))$", re.I)
+HOME_PATH = re.compile(r"(?:/Users/|/home/|[A-Za-z]:\\+Users\\+)([A-Za-z0-9._-]+)")
+PLACEHOLDER_USERS = {
+    "example", "user", "username", "you", "your-name", "yourname", "name", "me",
+    "test", "shared", "public", "runner", "root",
+}
+SKIPPED_FOLDERS = {"node_modules", ".Trash", "Library"}
+
+
+class CloakError(Exception):
+    pass
+
+
+def git(repo, *args, data=None):
+    result = subprocess.run(["git", "-C", str(repo), *args], input=data, capture_output=True)
+    if result.returncode:
+        raise CloakError(result.stderr.decode("utf-8", "replace").strip() or f"git {args[0]} failed")
+    return result.stdout
+
+
+def text(repo, *args):
+    return git(repo, *args).decode("utf-8", "replace")
+
+
+def mask(email):
+    """Hide most of an address, so a report is safe to share."""
+    name, _, domain = email.partition("@")
+    return f"{name[:2]}***@{domain}" if domain else f"{name[:2]}***"
+
+
+# Scan
+
+def find_repos(folder):
+    folder = Path(folder).expanduser()
+    if not folder.is_dir():
+        raise CloakError(f"folder not found: {folder}")
+    for current, folders, _ in os.walk(folder):
+        if ".git" in folders or (Path(current) / ".git").is_file():
+            yield Path(current)
+            folders[:] = []
+        else:
+            folders[:] = [name for name in folders if name not in SKIPPED_FOLDERS]
+
+
+def exposed_emails(repo):
+    emails = Counter()
+    for line in text(repo, "log", "--branches", "--tags", "--format=%ae%x00%ce").splitlines():
+        for email in set(line.split("\0")):
+            if "@" in email and not NOREPLY.search(email):
+                emails[email] += 1
+    return emails
+
+
+def home_paths(repo):
+    found = []
+    result = subprocess.run(
+        ["git", "-C", str(repo), "grep", "-nIE", r"/Users/|/home/|Users\\", "HEAD", "--"],
+        capture_output=True,
+    )
+    for line in result.stdout.decode("utf-8", "replace").splitlines():
+        _, file, number, content = line.split(":", 3)
+        for match in HOME_PATH.finditer(content):
+            if match[1].lower() not in PLACEHOLDER_USERS:
+                found.append((f"{file}:{number}", match[0]))
+                break
+    return found
+
+
+def has_gps(data):
+    """Whether a JPEG stores the location where it was taken."""
+    if data[:2] != b"\xff\xd8":
+        return False
+    position = 2
+    while position + 4 <= len(data) and data[position] == 0xFF and data[position + 1] != 0xDA:
+        length = struct.unpack(">H", data[position + 2:position + 4])[0]
+        segment = data[position + 4:position + 2 + length]
+        if data[position + 1] == 0xE1 and segment[:6] == b"Exif\0\0":
+            tiff = segment[6:]
+            order = "<" if tiff[:2] == b"II" else ">"
+
+            def entries(offset):
+                count = struct.unpack_from(order + "H", tiff, offset)[0]
+                for index in range(count):
+                    yield struct.unpack_from(order + "HHII", tiff, offset + 2 + index * 12)
+
+            try:
+                for tag, _, _, value in entries(struct.unpack_from(order + "I", tiff, 4)[0]):
+                    # 0x8825 points to the GPS block, where tag 2 is the latitude
+                    if tag == 0x8825:
+                        return any(gps_tag == 2 for gps_tag, *_ in entries(value))
+            except struct.error:
+                return False
+        position += 2 + length
+    return False
+
+
+def photos_with_location(repo):
+    files = text(repo, "ls-tree", "-r", "-z", "--name-only", "HEAD").split("\0")
+    return [
+        file for file in files
+        if file.lower().endswith((".jpg", ".jpeg")) and has_gps(git(repo, "show", f"HEAD:{file}"))
+    ]
+
+
+def scan(args):
+    repos = sorted(find_repos(args.folder))
+    if not repos:
+        raise CloakError("no git repositories found")
+
+    exposed = 0
+    for repo in repos:
+        if subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", "HEAD"], capture_output=True).returncode:
+            continue
+        lines = [
+            f"email     {email if args.show else mask(email)} in {count} commit{'s' * (count != 1)}"
+            for email, count in exposed_emails(repo).most_common()
+        ]
+        lines += [f"username  {path} in {place}" for place, path in home_paths(repo)]
+        lines += [f"location  {photo}" for photo in photos_with_location(repo)]
+        if lines:
+            exposed += 1
+            print(f"\n{repo.name}")
+            print("\n".join(f"  {line}" for line in lines))
+
+    print(f"\n{len(repos)} repositories checked, {exposed} with something to review.")
+    return 1 if exposed else 0
+
+
+# Clean
+
+def rewrite(repo, emails, replacement):
+    """Replace emails in every commit and tag. Returns {ref: (old id, new id)}."""
+    pattern = re.compile(b"|".join(re.escape(email.encode()) for email in emails), re.I)
+    new_ids = {}
+
+    history = text(repo, "rev-list", "--reverse", "--topo-order", "--parents", "--branches", "--tags")
+    leaking = set()
+    log = git(repo, "log", "--branches", "--tags", "--format=%H%n%ae%n%ce%n%B%x00")
+    for entry in log.split(b"\0"):
+        commit, _, rest = entry.strip(b"\n").partition(b"\n")
+        if pattern.search(rest):
+            leaking.add(commit.decode())
+
+    for line in history.splitlines():
+        commit, *parents = line.split()
+        if commit not in leaking and not any(parent in new_ids for parent in parents):
+            continue
+        header, _, message = git(repo, "cat-file", "commit", commit).partition(b"\n\n")
+        kept, signature = [], False
+        for field in header.split(b"\n"):
+            # the old signature can't match the new commit
+            signature = field.startswith(b"gpgsig") or (signature and field.startswith(b" "))
+            if signature:
+                continue
+            key, _, value = field.partition(b" ")
+            if key == b"parent":
+                value = new_ids.get(value.decode(), value.decode()).encode()
+                field = key + b" " + value
+            kept.append(field)
+        raw = pattern.sub(replacement.encode(), b"\n".join(kept) + b"\n\n" + message)
+        new_ids[commit] = git(repo, "hash-object", "-t", "commit", "-w", "--stdin", data=raw).decode().strip()
+
+    changed = {}
+    refs = text(repo, "for-each-ref", "--format=%(refname) %(objecttype) %(objectname)", "refs/heads", "refs/tags")
+    for line in refs.splitlines():
+        ref, kind, old = line.rsplit(" ", 2)
+        new = new_ids.get(old)
+        if kind == "tag":
+            raw = git(repo, "cat-file", "tag", old)
+            target = raw.split(b"\n", 1)[0].split()[1].decode()
+            if target in new_ids or pattern.search(raw):
+                raw = raw.replace(target.encode(), new_ids.get(target, target).encode(), 1)
+                raw = re.sub(rb"-----BEGIN (PGP|SSH) SIGNATURE-----.*", b"", raw, flags=re.S)
+                raw = pattern.sub(replacement.encode(), raw)
+                new = git(repo, "hash-object", "-t", "tag", "-w", "--stdin", data=raw).decode().strip()
+        if new:
+            before, after = (text(repo, "rev-parse", f"{item}^{{tree}}") for item in (old, new))
+            if before != after:
+                raise CloakError(f"the files of {ref} would change, nothing was pushed")
+            git(repo, "update-ref", ref, new, old)
+            changed[ref] = (old, new)
+    return changed, len(leaking)
+
+
+def clean(args):
+    source = args.repo
+    if Path(source).expanduser().is_dir() and not args.repo.endswith(".git"):
+        source = text(Path(source).expanduser(), "remote", "get-url", "origin").strip()
+    if "@" not in args.to or any(args.to.lower() == email.lower() for email in args.email):
+        raise CloakError("--to must be a different email address")
+
+    name = re.split(r"[/:]", source.rstrip("/"))[-1]
+    name = name[:-4] if name.endswith(".git") else name
+    backups = Path(args.backup).expanduser()
+    backups.mkdir(parents=True, exist_ok=True)
+    backup = Path(tempfile.mkdtemp(prefix=f"{name}-{time.strftime('%Y%m%d-%H%M%S')}-", dir=backups)) / f"{name}.git"
+
+    print(f"Downloading {name}...")
+    git(".", "clone", "-q", "--mirror", source, str(backup))
+
+    with tempfile.TemporaryDirectory() as folder:
+        work = Path(folder) / f"{name}.git"
+        shutil.copytree(backup, work)
+        changed, commits = rewrite(work, args.email, args.to)
+        if not changed:
+            shutil.rmtree(backup.parent)
+            print("Those emails are not in this repository.")
+            return 0
+
+        print(f"Backup:   {backup}")
+        print(f"Commits:  {commits} with your email")
+        print(f"Updates:  {', '.join(ref.split('/', 2)[2] for ref in changed)}")
+        print("Files:    identical")
+        if args.dry_run:
+            print("Dry run, nothing was pushed.")
+            return 0
+
+        print("\nThis replaces the history of the remote repository.")
+        print("Push pending work first, and clone again afterwards.")
+        try:
+            answer = input(f"Type {name} to continue: ")
+        except EOFError:
+            answer = ""
+        if answer.strip() != name:
+            print("Cancelled, nothing was pushed.")
+            return 1
+
+        subprocess.run(["git", "-C", str(work), "config", "--unset-all", "remote.origin.mirror"], capture_output=True)
+        push = []
+        for ref, (old, _) in changed.items():
+            # refuse to overwrite anything pushed since the download
+            push += [f"--force-with-lease={ref}:{old}", f"{ref}:{ref}"]
+        git(work, "push", "-q", "--atomic", "origin", *push)
+    print("Done. New commits need the new address too:")
+    print(f'  git config --global user.email "{args.to}"')
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="commitcloak", description=__doc__)
+    parser.add_argument("--version", action="version", version=__version__)
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    command = commands.add_parser("scan", help="report personal data in your local repositories")
+    command.add_argument("folder", nargs="?", default=".", help="a repository, or a folder that contains some")
+    command.add_argument("--show", action="store_true", help="print full email addresses")
+    command.set_defaults(run=scan)
+
+    command = commands.add_parser("clean", help="replace your email in the history of a remote repository")
+    command.add_argument("repo", help="repository URL, or a local clone of it")
+    command.add_argument("--email", action="append", required=True, help="address to remove, can be repeated")
+    command.add_argument("--to", required=True, help="address to use instead")
+    command.add_argument("--backup", default="~/commitcloak-backups", help="where to save the original history")
+    command.add_argument("--dry-run", action="store_true", help="do everything except push")
+    command.set_defaults(run=clean)
+
+    args = parser.parse_args(argv)
+    try:
+        return args.run(args)
+    except CloakError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
