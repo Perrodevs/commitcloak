@@ -26,6 +26,8 @@ python3 commitcloak.py scan ~/Proyectos
 
 Busca correos en los commits, tu nombre de usuario en rutas como `/Users/ana` y fotos JPEG que guardan el lugar donde se tomaron. Los correos salen tapados para que puedas compartir el reporte. Agrega `--show` para verlos completos.
 
+El reporte muestra hasta tres correos por repositorio, que pueden ser de otros colaboradores, y solo tu propio nombre de usuario. Agrega `--all` para ver todo.
+
 ## Limpiar
 
 Reemplaza tu correo en un repositorio tuyo:

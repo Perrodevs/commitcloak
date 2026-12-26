@@ -2,6 +2,7 @@
 """CommitCloak: find and remove the personal data your git history gives away."""
 
 import argparse
+import getpass
 import os
 import re
 import shutil
@@ -13,15 +14,16 @@ import time
 from collections import Counter
 from pathlib import Path
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
-NOREPLY = re.compile(r"(^|[@.])(noreply|no-reply)([@.]|$)|@(localhost|example\.(com|org|net))$", re.I)
+NOREPLY = re.compile(r"(^|[@.])(noreply|no-reply)([@.]|$)|@(localhost|example\.(com|org|net))$|\.(invalid|example|test)$", re.I)
 HOME_PATH = re.compile(r"(?:/Users/|/home/|[A-Za-z]:\\+Users\\+)([A-Za-z0-9._-]+)")
 PLACEHOLDER_USERS = {
     "example", "user", "username", "usuario", "you", "your-name", "yourname", "name", "me",
     "test", "shared", "public", "runner", "root",
 }
 SKIPPED_FOLDERS = {"node_modules", ".Trash", "Library"}
+SHOWN_EMAILS = 3
 
 
 class CloakError(Exception):
@@ -69,7 +71,8 @@ def exposed_emails(repo):
 
 
 def home_paths(repo):
-    found = []
+    """Usernames in file paths, as {username: [place, ...]}."""
+    found = {}
     result = subprocess.run(
         ["git", "-C", str(repo), "grep", "-znIE", r"/Users/|/home/|Users\\", "HEAD", "--"],
         capture_output=True,
@@ -81,9 +84,10 @@ def home_paths(repo):
         file, number, content = line.split("\0", 2)
         file = file.partition(":")[2]
         for match in HOME_PATH.finditer(content):
-            if match[1].lower() not in PLACEHOLDER_USERS:
-                found.append((f"{file}:{number}", match[0]))
-                break
+            if match[1].lower() not in PLACEHOLDER_USERS and match[1].strip("."):
+                places = found.setdefault(match[1], [])
+                if f"{file}:{number}" not in places:
+                    places.append(f"{file}:{number}")
     return found
 
 
@@ -123,6 +127,23 @@ def photos_with_location(repo):
     ]
 
 
+def email_lines(repo, args):
+    emails = exposed_emails(repo).most_common()
+    shown = emails if args.all else emails[:SHOWN_EMAILS]
+    for email, count in shown:
+        yield f"email     {email if args.show else mask(email)} in {count} commit{'s' * (count != 1)}"
+    if len(emails) > len(shown):
+        yield f"          and {len(emails) - len(shown)} more"
+
+
+def username_lines(repo, args):
+    mine = getpass.getuser().lower()
+    for name, places in home_paths(repo).items():
+        if args.all or name.lower() == mine:
+            more = f" and {len(places) - 1} more" if len(places) > 1 else ""
+            yield f"username  {name} in {places[0]}{more}"
+
+
 def scan(args):
     root = Path(args.folder).expanduser()
     repos = sorted(find_repos(root))
@@ -133,11 +154,7 @@ def scan(args):
     for repo in repos:
         if subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", "HEAD"], capture_output=True).returncode:
             continue
-        lines = [
-            f"email     {email if args.show else mask(email)} in {count} commit{'s' * (count != 1)}"
-            for email, count in exposed_emails(repo).most_common()
-        ]
-        lines += [f"username  {path} in {place}" for place, path in home_paths(repo)]
+        lines = [*email_lines(repo, args), *username_lines(repo, args)]
         lines += [f"location  {photo}" for photo in photos_with_location(repo)]
         if lines:
             exposed += 1
@@ -266,6 +283,7 @@ def main(argv=None):
     command = commands.add_parser("scan", help="report personal data in your local repositories")
     command.add_argument("folder", nargs="?", default=".", help="a repository, or a folder that contains some")
     command.add_argument("--show", action="store_true", help="print full email addresses")
+    command.add_argument("--all", action="store_true", help="include every email, and usernames other than yours")
     command.set_defaults(run=scan)
 
     command = commands.add_parser("clean", help="replace your email in the history of a remote repository")

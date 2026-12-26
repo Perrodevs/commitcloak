@@ -27,7 +27,7 @@ python3 commitcloak.py scan ~/Projects
 ```text
 my-app
   email     pe***@gmail.com in 32 commits
-  username  /Users/alice in docs/setup.md:12
+  username  alice in docs/setup.md:12
   location  photos/beach.jpg
 
 8 repositories checked, 1 with something to review.
@@ -39,7 +39,9 @@ my-app
 | Your computer's username | Paths like `/Users/alice` in the current files |
 | Where a photo was taken | GPS data in the current JPEG files |
 
-Emails are masked so you can share the report. Add `--show` to see them. Other contributors' emails are listed too.
+Emails are masked so you can share the report. Add `--show` to see them.
+
+The report lists up to three emails per repository, which can belong to other contributors, and only your own username. Add `--all` to see everything.
 
 ## Clean
 
