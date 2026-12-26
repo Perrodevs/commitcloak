@@ -221,6 +221,14 @@ def rewrite(repo, emails, replacement):
     return changed, len(leaking)
 
 
+def retry_readonly(function, path, error):
+    """Git for Windows can leave read-only objects in the unused backup."""
+    if os.name != "nt" or not isinstance(error[1], PermissionError):
+        raise error[1]
+    os.chmod(path, 0o600)
+    function(path)
+
+
 def clean(args):
     source = args.repo
     if Path(source).expanduser().is_dir() and not args.repo.endswith(".git"):
@@ -228,7 +236,7 @@ def clean(args):
     if "@" not in args.to or any(args.to.lower() == email.lower() for email in args.email):
         raise CloakError("--to must be a different email address")
 
-    name = re.split(r"[/:]", source.rstrip("/"))[-1]
+    name = re.split(r"[/:]", source.replace("\\", "/").rstrip("/"))[-1]
     name = name[:-4] if name.endswith(".git") else name
     backups = Path(args.backup).expanduser()
     backups.mkdir(parents=True, exist_ok=True)
@@ -242,7 +250,7 @@ def clean(args):
         shutil.copytree(backup, work)
         changed, commits = rewrite(work, args.email, args.to)
         if not changed:
-            shutil.rmtree(backup.parent)
+            shutil.rmtree(backup.parent, onerror=retry_readonly)
             print("Those emails are not in this repository.")
             return 0
 

@@ -1,5 +1,6 @@
 import contextlib
 import io
+import os
 import struct
 import subprocess
 import sys
@@ -11,9 +12,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import commitcloak
 
-OLD = "private.person@mail.dev"
-NEW = "123+person@users.noreply.github.com"
-OTHER = "friend@mail.dev"
+OLD = "private.fixture@mail.demo.local"
+NEW = "123+fixture@users.noreply.github.com"
+OTHER = "other@mail.demo.local"
 
 
 def git(folder, *args):
@@ -52,7 +53,7 @@ class CommitCloakTest(unittest.TestCase):
     def run_tool(self, *args, answer=""):
         output = io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output), \
-                mock.patch("getpass.getuser", return_value="alice"), \
+                mock.patch("getpass.getuser", return_value="fixture42"), \
                 mock.patch("builtins.input", return_value=answer):
             code = commitcloak.main(list(args))
         return code, output.getvalue()
@@ -61,39 +62,49 @@ class CommitCloakTest(unittest.TestCase):
         return self.run_tool("clean", str(self.remote), "--email", OLD, "--to", NEW,
                              "--backup", str(self.root / "backup"), *extra, answer=answer)
 
+    def test_retry_readonly(self):
+        remove = mock.Mock()
+        with mock.patch.object(os, "name", "nt"), mock.patch.object(os, "chmod") as chmod:
+            commitcloak.retry_readonly(remove, "object", (None, PermissionError()))
+            chmod.assert_called_once_with("object", 0o600)
+            remove.assert_called_once_with("object")
+        with self.assertRaises(FileNotFoundError):
+            commitcloak.retry_readonly(remove, "object", (None, FileNotFoundError()))
+
     def test_scan_reports_and_masks_emails(self):
         commit(self.local, OLD, "one")
         code, output = self.run_tool("scan", str(self.root / "work"))
         self.assertEqual(code, 1)
-        self.assertIn("pr***@mail.dev in 1 commit", output)
+        self.assertIn("pr***@mail.demo.local in 1 commit", output)
         self.assertNotIn(OLD, output)
 
     def test_scan_reports_usernames_and_photo_locations(self):
-        (self.local / "notes.md").write_text("/Users/alice/app and /Users/example/app")
+        (self.local / "notes.md").write_text("/Users/fixture42/app and /Users/example/app")
         (self.local / "beach.jpg").write_bytes(jpeg(True))
         (self.local / "logo.jpg").write_bytes(jpeg(False))
         commit(self.local, NEW, "one")
         code, output = self.run_tool("scan", str(self.local))
         self.assertEqual(code, 1)
-        self.assertIn("alice in notes.md:1", output)
+        self.assertIn("fixture42 in notes.md:1", output)
         self.assertNotIn("example", output)
         self.assertIn("beach.jpg", output)
         self.assertNotIn("logo.jpg", output)
 
     def test_scan_handles_unusual_line_separators_and_file_names(self):
-        (self.local / "a:b.txt").write_bytes("one\r/Users/alice/app\x0ctwo\u2028three\n".encode())
+        filename = "a b.txt" if os.name == "nt" else "a:b.txt"
+        (self.local / filename).write_bytes("one\r/Users/fixture42/app\x0ctwo\u2028three\n".encode())
         commit(self.local, NEW, "one")
         code, output = self.run_tool("scan", str(self.root / "work"))
         self.assertEqual(code, 1)
-        self.assertIn("alice in a:b.txt:1", output)
+        self.assertIn(f"fixture42 in {filename}:1", output)
 
     def test_scan_is_short_unless_all_is_used(self):
-        (self.local / "log.txt").write_text("/Users/alice/a\n/Users/alice/b\n/home/someone/c\n")
+        (self.local / "log.txt").write_text("/Users/fixture42/a\n/Users/fixture42/b\n/home/someone/c\n")
         for number in range(5):
-            commit(self.local, f"p{number}@mail.dev", str(number))
+            commit(self.local, f"p{number}@mail.demo.local", str(number))
         commit(self.local, "bot@fixture.invalid", "bot")
         _, output = self.run_tool("scan", str(self.local))
-        self.assertIn("alice in log.txt:1 and 1 more", output)
+        self.assertIn("fixture42 in log.txt:1 and 1 more", output)
         self.assertNotIn("someone", output)
         self.assertEqual(output.count("email "), 3)
         self.assertIn("and 2 more", output)
