@@ -213,6 +213,28 @@ class CommitCloakTest(unittest.TestCase):
         commit(self.local, NEW, "one")
         self.assertEqual(self.run_tool("scan", str(self.local))[0], 0)
 
+    def merge_with_annotation(self, tagger, side):
+        commit(self.local, NEW, "base")
+        git(self.local, "checkout", "-qb", "side")
+        commit(self.local, side, "side")
+        target = git(self.local, "rev-parse", "HEAD")
+        git(self.local, "checkout", "-q", "main")
+        git(self.local, "-c", "user.name=Fixture", "-c", f"user.email={NEW}",
+            "merge", "--no-ff", "-m", "merge", "side")
+        head = git(self.local, "cat-file", "commit", "HEAD").split("\n\n")[0]
+        raw = (f"{head}\nmergetag object {target}\n type commit\n tag sample\n"
+               f" tagger Fixture <{tagger}> 1000000000 +0000\n \n annotation\n\nmerge\n")
+        oid = commitcloak.git(self.local, "hash-object", "-t", "commit", "-w", "--stdin", data=raw.encode())
+        git(self.local, "update-ref", "refs/heads/main", oid.decode().strip())
+        self.push()
+
+    def test_clean_only_mergetag_leaks(self):
+        self.merge_with_annotation(OLD, NEW)
+        code, output = self.clean()
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("not in this repository", output)
+        self.assertNotIn(OLD, git(self.remote, "cat-file", "commit", "main"))
+
     def test_clean_empty_remote(self):
         code, output = self.clean()
         self.assertEqual(code, 0, output)

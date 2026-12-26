@@ -264,17 +264,14 @@ def rewrite(repo, emails, replacement):
 
     history = text(repo, "rev-list", "--reverse", "--topo-order", "--parents", "--branches", "--tags")
     leaking = set()
-    log = git(repo, "log", "--branches", "--tags", "--format=%H%n%ae%n%ce%n%B%x00")
-    for entry in log.split(b"\0"):
-        commit, _, rest = entry.strip(b"\n").partition(b"\n")
-        if pattern.search(rest):
-            leaking.add(commit.decode())
-
     for line in history.splitlines():
         commit, *parents = line.split()
-        if commit not in leaking and not any(parent in new_ids for parent in parents):
+        original = git(repo, "cat-file", "commit", commit)
+        if pattern.search(original):
+            leaking.add(commit)
+        elif not any(parent in new_ids for parent in parents):
             continue
-        header, _, message = git(repo, "cat-file", "commit", commit).partition(b"\n\n")
+        header, _, message = original.partition(b"\n\n")
         kept, signature = [], False
         for field in header.split(b"\n"):
             # the old signature can't match the new commit
