@@ -3,6 +3,7 @@
 
 import argparse
 import getpass
+import json
 import os
 import re
 import shutil
@@ -127,21 +128,48 @@ def photos_with_location(repo):
     ]
 
 
-def email_lines(repo, args):
+def display_path(value, show):
+    if show:
+        return value
+    return re.sub(r"[^/\\\s@]+@[^/\\\s@]+", lambda m: mask(m[0]), value)
+
+
+def repo_report(repo, root, args):
     emails = exposed_emails(repo).most_common()
     shown = emails if args.all else emails[:SHOWN_EMAILS]
-    for email, count in shown:
-        yield f"email     {email if args.show else mask(email)} in {count} commit{'s' * (count != 1)}"
-    if len(emails) > len(shown):
-        yield f"          and {len(emails) - len(shown)} more"
-
-
-def username_lines(repo, args):
     mine = getpass.getuser().lower()
-    for name, places in home_paths(repo).items():
-        if args.all or name.lower() == mine:
-            more = f" and {len(places) - 1} more" if len(places) > 1 else ""
-            yield f"username  {name} in {places[0]}{more}"
+    users = [{"username": name, "first_line": display_path(places[0], args.show), "lines": len(places)}
+             for name, places in home_paths(repo).items() if args.all or name.lower() == mine]
+    photos = [display_path(path, args.show) for path in photos_with_location(repo)]
+    matches = list(find_matches(repo, args.find))
+    for hit in matches:
+        if hit["first_line"]:
+            hit["first_line"] = display_path(hit["first_line"], args.show)
+    if shown or users or photos or matches:
+        return {
+            "repository": display_path(repo.name if repo == root else str(repo.relative_to(root)), args.show),
+            "emails": [{"email": email if args.show else mask(email), "commits": count}
+                       for email, count in shown],
+            "hidden_emails": len(emails) - len(shown),
+            "usernames": users,
+            "locations": photos,
+            "matches": matches,
+        }
+
+
+def report_lines(report):
+    for entry in report["emails"]:
+        count = entry["commits"]
+        yield f"email     {entry['email']} in {count} commit{'s' * (count != 1)}"
+    if report["hidden_emails"]:
+        yield f"          and {report['hidden_emails']} more"
+    for user in report["usernames"]:
+        more = f" and {user['lines'] - 1} more" if user["lines"] > 1 else ""
+        yield f"username  {user['username']} in {user['first_line']}{more}"
+    for photo in report["locations"]:
+        yield f"location  {photo}"
+    for hit in report["matches"]:
+        yield find_line(hit)
 
 
 def find_matches(repo, terms):
@@ -192,20 +220,22 @@ def scan(args):
     if not repos:
         raise CloakError("no git repositories found")
 
-    exposed = 0
+    reports = []
     for repo in repos:
         if subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", "HEAD"], capture_output=True).returncode:
             continue
-        lines = [*email_lines(repo, args), *username_lines(repo, args)]
-        lines += [f"location  {photo}" for photo in photos_with_location(repo)]
-        lines.extend(find_line(hit) for hit in find_matches(repo, args.find))
-        if lines:
-            exposed += 1
-            print(f"\n{repo.name if repo == root else repo.relative_to(root)}")
-            print("\n".join(f"  {line}" for line in lines))
+        report = repo_report(repo, root, args)
+        if report:
+            reports.append(report)
 
-    print(f"\n{len(repos)} repositories checked, {exposed} with something to review.")
-    return 1 if exposed else 0
+    if args.json:
+        print(json.dumps({"checked": len(repos), "exposed": len(reports), "repositories": reports}))
+    else:
+        for report in reports:
+            print(f"\n{report['repository']}")
+            print("\n".join(f"  {line}" for line in report_lines(report)))
+        print(f"\n{len(repos)} repositories checked, {len(reports)} with something to review.")
+    return 1 if reports else 0
 
 
 # Clean
@@ -348,6 +378,7 @@ def main(argv=None):
     command.add_argument("--all", action="store_true", help="include every email, and usernames other than yours")
     command.add_argument("--find", action="append", default=[], metavar="TEXT",
                          help="find literal text in HEAD and commit messages, repeatable")
+    command.add_argument("--json", action="store_true", help="write the report as JSON")
     command.set_defaults(run=scan)
 
     command = commands.add_parser("clean", help="replace your email in the history of a remote repository")

@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import os
 import struct
 import subprocess
@@ -142,6 +143,37 @@ class CommitCloakTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn(git(self.local, "rev-parse", "HEAD")[:10], output)
         self.assertEqual(self.run_tool("scan", str(self.local), "--find", " ")[0], 2)
+
+    def test_json_matches_text_and_masks_paths(self):
+        (self.local / (OLD + ".jpg")).write_bytes(jpeg(True))
+        (self.local / "notes").write_text("/home/fixture42/project")
+        commit(self.local, OLD, "zone")
+        args = ("scan", str(self.local), "--json", "--find", "zone")
+        code, output = self.run_tool(*args)
+        self.assertEqual(code, 1)
+        self.assertNotIn(OLD, output)
+        report = json.loads(output)
+        self.assertEqual((report["checked"], report["exposed"]), (1, 1))
+        repo = report["repositories"][0]
+        self.assertEqual(repo["emails"], [{"email": commitcloak.mask(OLD), "commits": 1}])
+        self.assertEqual(repo["usernames"][0]["first_line"], "notes:1")
+        self.assertEqual(repo["locations"], [commitcloak.mask(OLD) + ".jpg"])
+        self.assertEqual(repo["matches"][0]["commits"], 1)
+        shown = json.loads(self.run_tool(*args, "--show")[1])["repositories"][0]
+        self.assertEqual(shown["emails"][0]["email"], OLD)
+        self.assertEqual(shown["locations"], [OLD + ".jpg"])
+
+    def test_json_empty_and_all(self):
+        args = ("scan", str(self.local), "--json")
+        code, output = self.run_tool(*args)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(output), {"checked": 1, "exposed": 0, "repositories": []})
+        for n in range(4):
+            commit(self.local, f"p{n}@mail.demo.local", "zone")
+        self.assertEqual(json.loads(self.run_tool(*args)[1])["repositories"][0]["hidden_emails"], 1)
+        repo = json.loads(self.run_tool(*args, "--all")[1])["repositories"][0]
+        self.assertEqual(len(repo["emails"]), 4)
+        self.assertEqual(repo["hidden_emails"], 0)
 
     def test_scan_passes_clean_repositories(self):
         commit(self.local, NEW, "one")
