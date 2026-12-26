@@ -392,6 +392,17 @@ class CommitCloakTest(unittest.TestCase):
         self.assertNotEqual(original, git(self.remote, "rev-parse", "main"))
         self.assertEqual(git(self.remote, "rev-parse", "keep"), original)
 
+    def test_write_commits_checks_git_ids(self):
+        commit(self.local, NEW, "base")
+        oid = git(self.local, "rev-parse", "HEAD")
+        raw = commitcloak.git(self.local, "cat-file", "commit", oid)
+        with self.assertRaisesRegex(commitcloak.CloakError, "unexpected commit IDs"):
+            commitcloak.write_commits(self.remote, [("0" * len(oid), raw)])
+        pending = [(oid, raw)]
+        commitcloak.write_commits(self.remote, pending)
+        self.assertEqual(pending, [])
+        self.assertEqual(commitcloak.git(self.remote, "cat-file", "commit", oid), raw)
+
     def test_clean_empty_remote(self):
         code, output = self.clean()
         self.assertEqual(code, 0, output)

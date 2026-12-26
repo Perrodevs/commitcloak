@@ -3,6 +3,7 @@
 
 import argparse
 import getpass
+import hashlib
 import json
 import os
 import re
@@ -328,6 +329,23 @@ def check_other_refs(repo, pattern):
                          ", ".join(affected) + ". Review these refs separately. Nothing was pushed.")
 
 
+def write_commits(repo, pending):
+    """Let Git write a batch and confirm every ID used in child headers."""
+    if not pending:
+        return
+    with tempfile.TemporaryDirectory(dir=repo) as folder:
+        paths = []
+        for index, (_, raw) in enumerate(pending):
+            path = Path(folder) / str(index)
+            path.write_bytes(raw)
+            paths.append(f"{path.parent.name}/{index}\n")
+        actual = git(repo, "hash-object", "-t", "commit", "-w", "--stdin-paths",
+                     data="".join(paths).encode()).splitlines()
+        if actual != [oid.encode() for oid, _ in pending]:
+            raise CloakError("Git returned unexpected commit IDs, nothing was pushed")
+    pending.clear()
+
+
 def rewrite(repo, emails, replacement):
     """Replace emails in every commit and tag. Returns {ref: (old id, new id)}."""
     pattern = re.compile(b"|".join(re.escape(email.encode()) for email in emails), re.I)
@@ -336,9 +354,13 @@ def rewrite(repo, emails, replacement):
 
     history = text(repo, "rev-list", "--reverse", "--topo-order", "--parents", "--branches", "--tags")
     leaking = set()
+    pending = []
+    parents_by_id = {}
     for line in history.splitlines():
         commit, *parents = line.split()
-        original = git(repo, "cat-file", "commit", commit)
+        parents_by_id[commit] = parents
+    for commit, _, original in objects(repo, list(parents_by_id)):
+        parents = parents_by_id[commit]
         if pattern.search(original):
             leaking.add(commit)
         elif not any(parent in new_ids for parent in parents):
@@ -356,7 +378,14 @@ def rewrite(repo, emails, replacement):
                 field = key + b" " + value
             kept.append(field)
         raw = pattern.sub(replacement.encode(), b"\n".join(kept) + b"\n\n" + message)
-        new_ids[commit] = git(repo, "hash-object", "-t", "commit", "-w", "--stdin", data=raw).decode().strip()
+        # Parents must be known before the batch is written, including in SHA-256 repos.
+        algorithm = "sha256" if len(commit) == 64 else "sha1"
+        oid = hashlib.new(algorithm, b"commit %d\0" % len(raw) + raw).hexdigest()
+        new_ids[commit] = oid
+        pending.append((oid, raw))
+        if len(pending) == 128:
+            write_commits(repo, pending)
+    write_commits(repo, pending)
 
     changed = {}
     refs = text(repo, "for-each-ref", "--format=%(refname) %(objecttype) %(objectname)", "refs/heads", "refs/tags")
