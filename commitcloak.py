@@ -13,12 +13,12 @@ import time
 from collections import Counter
 from pathlib import Path
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 NOREPLY = re.compile(r"(^|[@.])(noreply|no-reply)([@.]|$)|@(localhost|example\.(com|org|net))$", re.I)
 HOME_PATH = re.compile(r"(?:/Users/|/home/|[A-Za-z]:\\+Users\\+)([A-Za-z0-9._-]+)")
 PLACEHOLDER_USERS = {
-    "example", "user", "username", "you", "your-name", "yourname", "name", "me",
+    "example", "user", "username", "usuario", "you", "your-name", "yourname", "name", "me",
     "test", "shared", "public", "runner", "root",
 }
 SKIPPED_FOLDERS = {"node_modules", ".Trash", "Library"}
@@ -61,7 +61,7 @@ def find_repos(folder):
 
 def exposed_emails(repo):
     emails = Counter()
-    for line in text(repo, "log", "--branches", "--tags", "--format=%ae%x00%ce").splitlines():
+    for line in text(repo, "log", "--branches", "--tags", "--format=%ae%x00%ce").split("\n"):
         for email in set(line.split("\0")):
             if "@" in email and not NOREPLY.search(email):
                 emails[email] += 1
@@ -71,11 +71,15 @@ def exposed_emails(repo):
 def home_paths(repo):
     found = []
     result = subprocess.run(
-        ["git", "-C", str(repo), "grep", "-nIE", r"/Users/|/home/|Users\\", "HEAD", "--"],
+        ["git", "-C", str(repo), "grep", "-znIE", r"/Users/|/home/|Users\\", "HEAD", "--"],
         capture_output=True,
     )
-    for line in result.stdout.decode("utf-8", "replace").splitlines():
-        _, file, number, content = line.split(":", 3)
+    # not splitlines(): files can contain other line separators, such as \r
+    for line in result.stdout.decode("utf-8", "replace").split("\n"):
+        if line.count("\0") < 2:
+            continue
+        file, number, content = line.split("\0", 2)
+        file = file.partition(":")[2]
         for match in HOME_PATH.finditer(content):
             if match[1].lower() not in PLACEHOLDER_USERS:
                 found.append((f"{file}:{number}", match[0]))
@@ -120,7 +124,8 @@ def photos_with_location(repo):
 
 
 def scan(args):
-    repos = sorted(find_repos(args.folder))
+    root = Path(args.folder).expanduser()
+    repos = sorted(find_repos(root))
     if not repos:
         raise CloakError("no git repositories found")
 
@@ -136,7 +141,7 @@ def scan(args):
         lines += [f"location  {photo}" for photo in photos_with_location(repo)]
         if lines:
             exposed += 1
-            print(f"\n{repo.name}")
+            print(f"\n{repo.name if repo == root else repo.relative_to(root)}")
             print("\n".join(f"  {line}" for line in lines))
 
     print(f"\n{len(repos)} repositories checked, {exposed} with something to review.")
