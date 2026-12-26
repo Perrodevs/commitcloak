@@ -1,0 +1,126 @@
+import contextlib
+import io
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import commitcloak
+
+OLD = "private.person@mail.test"
+NEW = "123+person@users.noreply.github.com"
+OTHER = "friend@mail.test"
+
+
+def git(folder, *args):
+    return subprocess.run(["git", "-C", str(folder), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def commit(folder, email, message):
+    file = folder / "file.txt"
+    file.write_text(file.read_text() + message if file.exists() else message)
+    git(folder, "add", "-A")
+    git(folder, "-c", f"user.email={email}", "-c", "user.name=Someone", "commit", "-qm", message)
+
+
+def jpeg(with_gps):
+    pointer = struct.pack("<HHII", 0x8825, 4, 1, 26) if with_gps else struct.pack("<HHII", 0x0112, 3, 1, 1)
+    gps = struct.pack("<H", 1) + struct.pack("<HHII", 2, 5, 3, 0) + bytes(4)
+    exif = b"Exif\0\0II*\0" + struct.pack("<I", 8) + struct.pack("<H", 1) + pointer + bytes(4) + gps
+    return b"\xff\xd8\xff\xe1" + struct.pack(">H", len(exif) + 2) + exif + b"\xff\xda"
+
+
+class CommitCloakTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.remote = self.root / "demo.git"
+        self.local = self.root / "work" / "demo"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.remote)], check=True)
+        subprocess.run(["git", "init", "-q", "-b", "main", str(self.local)], check=True)
+        git(self.local, "remote", "add", "origin", str(self.remote))
+
+    def push(self):
+        git(self.local, "push", "-q", "origin", "--all")
+        git(self.local, "push", "-q", "origin", "--tags")
+
+    def run_tool(self, *args, answer=""):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output), \
+                mock.patch("builtins.input", return_value=answer):
+            code = commitcloak.main(list(args))
+        return code, output.getvalue()
+
+    def clean(self, *extra, answer="demo"):
+        return self.run_tool("clean", str(self.remote), "--email", OLD, "--to", NEW,
+                             "--backup", str(self.root / "backup"), *extra, answer=answer)
+
+    def test_scan_reports_and_masks_emails(self):
+        commit(self.local, OLD, "one")
+        code, output = self.run_tool("scan", str(self.root / "work"))
+        self.assertEqual(code, 1)
+        self.assertIn("pr***@mail.test in 1 commit", output)
+        self.assertNotIn(OLD, output)
+
+    def test_scan_reports_usernames_and_photo_locations(self):
+        (self.local / "notes.md").write_text("/Users/alice/app and /Users/example/app")
+        (self.local / "beach.jpg").write_bytes(jpeg(True))
+        (self.local / "logo.jpg").write_bytes(jpeg(False))
+        commit(self.local, NEW, "one")
+        code, output = self.run_tool("scan", str(self.local))
+        self.assertEqual(code, 1)
+        self.assertIn("/Users/alice in notes.md:1", output)
+        self.assertNotIn("example", output)
+        self.assertIn("beach.jpg", output)
+        self.assertNotIn("logo.jpg", output)
+
+    def test_scan_passes_clean_repositories(self):
+        commit(self.local, NEW, "one")
+        self.assertEqual(self.run_tool("scan", str(self.local))[0], 0)
+
+    def test_clean_replaces_the_email_everywhere(self):
+        commit(self.local, OTHER, "base")
+        base = git(self.local, "rev-parse", "HEAD")
+        commit(self.local, OLD, "mine")
+        git(self.local, "tag", "light")
+        git(self.local, "-c", f"user.email={OLD}", "-c", "user.name=Someone", "tag", "-a", "v1", "-m", "first")
+        commit(self.local, OTHER, f"theirs\n\nCo-authored-by: Someone <{OLD}>")
+        git(self.local, "branch", "extra")
+        tree = git(self.local, "rev-parse", "HEAD^{tree}")
+        self.push()
+
+        code, output = self.clean()
+        self.assertEqual(code, 0, output)
+        self.assertNotIn(OLD, git(self.remote, "log", "--branches", "--tags", "--format=%ae %ce %B"))
+        self.assertNotIn(OLD, git(self.remote, "for-each-ref", "--format=%(taggeremail)"))
+        self.assertEqual(git(self.remote, "rev-parse", "main^{tree}"), tree)
+        self.assertEqual(git(self.remote, "rev-parse", "main~2"), base)
+        self.assertEqual(git(self.remote, "rev-parse", "v1^{commit}"), git(self.remote, "rev-parse", "light"))
+        self.assertEqual(git(self.remote, "rev-parse", "extra"), git(self.remote, "rev-parse", "main"))
+        self.assertEqual(git(self.remote, "fsck", "--strict", "--no-dangling"), "")
+        backup = next((self.root / "backup").glob("*/demo.git"))
+        self.assertIn(OLD, git(backup, "log", "--all", "--format=%ae"))
+
+    def test_nothing_is_pushed_without_confirmation(self):
+        commit(self.local, OLD, "mine")
+        self.push()
+        before = git(self.remote, "rev-parse", "main")
+        self.assertEqual(self.clean(answer="yes")[0], 1)
+        self.assertEqual(self.clean("--dry-run")[0], 0)
+        self.assertEqual(git(self.remote, "rev-parse", "main"), before)
+
+    def test_clean_with_an_unknown_email_changes_nothing(self):
+        commit(self.local, OTHER, "theirs")
+        self.push()
+        code, output = self.clean()
+        self.assertEqual(code, 0)
+        self.assertIn("not in this repository", output)
+
+
+if __name__ == "__main__":
+    unittest.main()
