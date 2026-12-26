@@ -315,6 +315,28 @@ class CommitCloakTest(unittest.TestCase):
         self.assertEqual(hit["history_lines"], 2)
         self.assertEqual(self.run_tool("scan", str(self.local), "--history")[0], 2)
 
+    def test_guard_extra_domains(self):
+        args = ("guard", str(self.local))
+        code, output = self.run_tool(*args, "--allow", "users.noreply.gitlab.com",
+                                     "--allow", "PRIVATE.INVALID")
+        self.assertEqual(code, 0, output)
+        for address in (NEW, "test@users.noreply.gitlab.com", "test@private.invalid"):
+            commit(self.local, address, "ok")
+        for address in ("test@privateXinvalid", "test@sub.private.invalid", OLD):
+            with self.assertRaises(subprocess.CalledProcessError):
+                commit(self.local, address, "blocked")
+        hook = self.local / ".git" / "hooks" / "pre-commit"
+        original = hook.read_bytes()
+        hook.write_bytes(original + b"# changed")
+        self.assertEqual(self.run_tool(*args, "--remove")[0], 2)
+        hook.write_bytes(original)
+        self.assertEqual(self.run_tool(*args, "--remove")[0], 0)
+
+    def test_guard_rejects_bad_domains(self):
+        for domain in ("*.invalid", "a.invalid|.*", "bad'quote.invalid", "a..invalid", "-a.invalid"):
+            self.assertEqual(self.run_tool("guard", str(self.local), "--allow=" + domain)[0], 2)
+        self.assertFalse((self.local / ".git" / "hooks" / "pre-commit").exists())
+
     def test_clean_empty_remote(self):
         code, output = self.clean()
         self.assertEqual(code, 0, output)

@@ -457,7 +457,34 @@ done
 """
 
 
+def guard_script(domains):
+    if not domains:
+        return GUARD
+    label = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
+    if any(len(domain) > 253 or not re.fullmatch(rf"{label}(?:\.{label})+", domain)
+           for domain in domains):
+        raise CloakError("--allow requires an exact domain without wildcards")
+    extra = sorted(set(domain.lower() for domain in domains))
+    marker = b"# allow " + " ".join(extra).encode() + b"\n"
+    pattern = "|".join(re.escape(domain) for domain in ["users.noreply.github.com"] + extra)
+    return (GUARD.replace(b"#!/bin/sh\n", b"#!/bin/sh\n" + marker)
+            .replace(br"users\.noreply\.github\.com", b"(" + pattern.encode() + b")")
+            .replace(b"a GitHub noreply", b"an allowed private"))
+
+
+def owned_hook(data):
+    if data == GUARD:
+        return True
+    if not data.startswith(b"#!/bin/sh\n# allow "):
+        return False
+    domains = data.split(b"\n", 2)[1][8:].decode("ascii", "replace").split()
+    return data == guard_script(domains)
+
+
 def guard(args):
+    if args.remove and args.allow:
+        raise CloakError("--remove and --allow cannot be combined")
+    script = guard_script(args.allow)
     repo = Path(args.folder).expanduser()
     if text(repo, "rev-parse", "--is-inside-work-tree").strip() != "true":
         raise CloakError("guard requires a working tree")
@@ -470,14 +497,14 @@ def guard(args):
         if hook.parent.is_symlink() or hook.is_symlink():
             raise CloakError("refusing to modify a symlinked hook or hooks directory")
         if args.remove:
-            if not hook.is_file() or hook.read_bytes() != GUARD:
+            if not hook.is_file() or not owned_hook(hook.read_bytes()):
                 raise CloakError("no unmodified CommitCloak hook found")
             hook.unlink()
             print("Removed CommitCloak pre-commit hook.")
         else:
             hook.parent.mkdir(exist_ok=True)
             with hook.open("xb") as stream:
-                stream.write(GUARD)
+                stream.write(script)
             hook.chmod(0o755)
             print("Installed CommitCloak pre-commit hook.")
     except FileExistsError:
@@ -513,6 +540,8 @@ def main(argv=None):
     command = commands.add_parser("guard", help="install a GitHub noreply pre-commit hook")
     command.add_argument("folder", nargs="?", default=".", help="local working tree")
     command.add_argument("--remove", action="store_true", help="remove an unchanged CommitCloak hook")
+    command.add_argument("--allow", action="append", default=[], metavar="DOMAIN",
+                         help="also allow this exact email domain, repeatable")
     command.set_defaults(run=guard)
 
     args = parser.parse_args(argv)
