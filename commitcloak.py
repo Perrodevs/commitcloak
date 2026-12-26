@@ -144,7 +144,49 @@ def username_lines(repo, args):
             yield f"username  {name} in {places[0]}{more}"
 
 
+def find_matches(repo, terms):
+    """Report one example per source without echoing sensitive search terms."""
+    if not terms:
+        return
+    messages = git(repo, "log", "--branches", "--tags", "-z", "--format=%H%n%B")
+    entries = [entry.partition("\n") for entry in messages.decode("utf-8", "replace").split("\0")]
+    for index, term in enumerate(terms, 1):
+        needle = term.casefold()
+        # Git's case folding depends on the locale for non-ASCII patterns.
+        options = ["-znIFi", "-e", term] if term.isascii() else ["-znI", "-e", "."]
+        result = subprocess.run(
+            ["git", "-C", str(repo), "grep", *options, "HEAD", "--"],
+            capture_output=True,
+        )
+        if result.returncode not in (0, 1):
+            raise CloakError("git grep failed during text search")
+        places = []
+        for row in result.stdout.decode("utf-8", "replace").split("\n"):
+            if row.count("\0") >= 2:
+                path, number, content = row.split("\0", 2)
+                if needle not in content.casefold():
+                    continue
+                places.append(f"{path.partition(':')[2]}:{number}")
+        commits = [oid for oid, _, body in entries if needle in body.casefold()]
+        if places or commits:
+            yield {"index": index, "lines": len(places), "first_line": places[0] if places else None,
+                   "commits": len(commits), "first_commit": commits[0][:10] if commits else None}
+
+
+def find_line(hit):
+    parts = []
+    if hit["lines"]:
+        more = f" and {hit['lines'] - 1} more" if hit["lines"] > 1 else ""
+        parts.append(hit["first_line"] + more)
+    if hit["commits"]:
+        count = hit["commits"]
+        parts.append(f"{count} commit{'s' * (count != 1)} ({hit['first_commit']})")
+    return f"find #{hit['index']}   " + ", ".join(parts)
+
+
 def scan(args):
+    if any(not term.strip() or len(term.splitlines()) != 1 or term.endswith(("\n", "\r")) for term in args.find):
+        raise CloakError("--find requires non-empty single-line text")
     root = Path(args.folder).expanduser()
     repos = sorted(find_repos(root))
     if not repos:
@@ -156,6 +198,7 @@ def scan(args):
             continue
         lines = [*email_lines(repo, args), *username_lines(repo, args)]
         lines += [f"location  {photo}" for photo in photos_with_location(repo)]
+        lines.extend(find_line(hit) for hit in find_matches(repo, args.find))
         if lines:
             exposed += 1
             print(f"\n{repo.name if repo == root else repo.relative_to(root)}")
@@ -303,6 +346,8 @@ def main(argv=None):
     command.add_argument("folder", nargs="?", default=".", help="a repository, or a folder that contains some")
     command.add_argument("--show", action="store_true", help="print full email addresses")
     command.add_argument("--all", action="store_true", help="include every email, and usernames other than yours")
+    command.add_argument("--find", action="append", default=[], metavar="TEXT",
+                         help="find literal text in HEAD and commit messages, repeatable")
     command.set_defaults(run=scan)
 
     command = commands.add_parser("clean", help="replace your email in the history of a remote repository")

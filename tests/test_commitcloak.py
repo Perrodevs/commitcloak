@@ -113,6 +113,36 @@ class CommitCloakTest(unittest.TestCase):
         self.assertEqual(output.count("email "), 5)
         self.assertNotIn("invalid", output)
 
+    def test_find_repeated_literal_and_short(self):
+        commit(self.local, NEW, "prefix\n\nSECTOR.42")
+        (self.local / "file.txt").write_text("sector.42\nSector.42\nGRID+7\n")
+        (self.local / "data.bin").write_bytes(b"\0GRID+7")
+        commit(self.local, NEW, "next")
+        code, output = self.run_tool("scan", str(self.local), "--find", "SeCtor.42", "--find", "grid+7")
+        self.assertEqual(code, 1)
+        self.assertIn("find #1", output)
+        self.assertIn("file.txt:1 and 1 more", output)
+        self.assertIn("1 commit", output)
+        self.assertIn("find #2", output)
+        self.assertIn("file.txt:3", output)
+        self.assertNotIn("SECTOR", output)
+        self.assertNotIn("data.bin", output)
+        self.assertEqual(self.run_tool("scan", str(self.local), "--find", "sector.*")[0], 0)
+
+    def test_find_unicode(self):
+        (self.local / "data.txt").write_bytes("ZÓNA".encode())
+        commit(self.local, NEW, "base")
+        self.assertIn("data.txt:1", self.run_tool("scan", str(self.local), "--find", "zóna")[1])
+
+    def test_find_message_only_and_invalid_term(self):
+        commit(self.local, NEW, "base")
+        git(self.local, "-c", "user.name=Fixture", "-c", f"user.email={NEW}",
+            "commit", "--allow-empty", "-m", "archive", "-m", "GRID-9")
+        code, output = self.run_tool("scan", str(self.local), "--find", "grid-9")
+        self.assertEqual(code, 1)
+        self.assertIn(git(self.local, "rev-parse", "HEAD")[:10], output)
+        self.assertEqual(self.run_tool("scan", str(self.local), "--find", " ")[0], 2)
+
     def test_scan_passes_clean_repositories(self):
         commit(self.local, NEW, "one")
         self.assertEqual(self.run_tool("scan", str(self.local))[0], 0)
