@@ -244,6 +244,22 @@ class CommitCloakTest(unittest.TestCase):
         self.assertNotIn("annotation", raw)
         self.assertEqual(git(self.remote, "rev-parse", "main^2"), git(self.remote, "rev-parse", "side"))
 
+    def test_clean_warns_about_notes_and_pull_refs(self):
+        commit(self.local, NEW, "base")
+        git(self.local, "-c", "user.name=Fixture", "-c", f"user.email={NEW}",
+            "notes", "add", "-m", OLD)
+        self.push()
+        git(self.local, "push", "origin", "refs/notes/commits")
+        commit(self.local, OLD, "review")
+        git(self.local, "push", "origin", "HEAD:refs/pull/7/head")
+        code, output = self.clean()
+        self.assertEqual(code, 2, output)
+        self.assertIn("refs/notes/commits", output)
+        self.assertIn("refs/pull/7/head", output)
+        self.assertNotIn("not in this repository", output)
+        self.assertNotIn(OLD, output)
+        self.assertEqual(git(self.remote, "notes", "show", "main"), OLD)
+
     def test_clean_empty_remote(self):
         code, output = self.clean()
         self.assertEqual(code, 0, output)
@@ -320,7 +336,7 @@ class CommitCloakTest(unittest.TestCase):
         self.push()
         code, output = self.clean()
         self.assertEqual(code, 0)
-        self.assertIn("not in this repository", output)
+        self.assertIn("No matching email", output)
 
 
 if __name__ == "__main__":

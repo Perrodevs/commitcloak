@@ -257,9 +257,42 @@ def rewrite_tag(repo, oid, new_ids, pattern, replacement):
     return new_ids[oid]
 
 
+def objects(repo, ids):
+    """Read length-delimited objects in batches without decoding their contents."""
+    for start in range(0, len(ids), 128):
+        group = ids[start:start + 128]
+        data = git(repo, "cat-file", "--batch", data=("\n".join(group) + "\n").encode())
+        offset = 0
+        for expected in group:
+            end = data.find(b"\n", offset)
+            fields = data[offset:end].split()
+            if len(fields) != 3 or fields[0] != expected.encode() or not fields[2].isdigit():
+                raise CloakError("could not read a reachable object, nothing was pushed")
+            offset = end + 1
+            end = offset + int(fields[2])
+            if data[end:end + 1] != b"\n":
+                raise CloakError("incomplete Git object, nothing was pushed")
+            yield expected, fields[1], data[offset:end]
+            offset = end + 1
+
+
+def check_other_refs(repo, pattern):
+    affected = []
+    for ref in text(repo, "for-each-ref", "--format=%(refname)").splitlines():
+        if ref.startswith(("refs/heads/", "refs/tags/")):
+            continue
+        ids = text(repo, "rev-list", "--objects", "--no-object-names", ref, "--").splitlines()
+        if any(pattern.search(raw) for _, _, raw in objects(repo, ids)):
+            affected.append(ref)
+    if affected:
+        raise CloakError("email remains in refs clean cannot rewrite: " +
+                         ", ".join(affected) + ". Review these refs separately. Nothing was pushed.")
+
+
 def rewrite(repo, emails, replacement):
     """Replace emails in every commit and tag. Returns {ref: (old id, new id)}."""
     pattern = re.compile(b"|".join(re.escape(email.encode()) for email in emails), re.I)
+    check_other_refs(repo, pattern)
     new_ids = {}
 
     history = text(repo, "rev-list", "--reverse", "--topo-order", "--parents", "--branches", "--tags")
@@ -332,7 +365,7 @@ def clean(args):
         changed, commits = rewrite(work, args.email, args.to)
         if not changed:
             shutil.rmtree(backup.parent, onerror=retry_readonly)
-            print("Those emails are not in this repository.")
+            print("No matching email in the inspected commits and tags.")
             return 0
 
         print(f"Backup:   {backup}")
