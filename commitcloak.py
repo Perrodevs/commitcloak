@@ -16,7 +16,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-__version__ = "0.1.2"
+__version__ = "0.2.0"
 
 NOREPLY = re.compile(r"(^|[@.])(noreply|no-reply)([@.]|$)|@(localhost|example\.(com|org|net))$|\.(invalid|example|test)$", re.I)
 HOME_PATH = re.compile(r"(?:/Users/|/home/|[A-Za-z]:\\+Users\\+)([A-Za-z0-9._-]+)")
