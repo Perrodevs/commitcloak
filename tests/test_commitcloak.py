@@ -452,11 +452,11 @@ class CommitCloakTest(unittest.TestCase):
             code, output = self.clean()
         self.assertEqual(code, 2)
         backup = next((self.root / "backup").glob("*/demo.git"))
-        self.assertIn(str(backup), output)
+        self.assertIn(str(backup.resolve()), output)
         code, output = self.clean(answer="")
         self.assertEqual(code, 1)
         second, = set((self.root / "backup").glob("*/demo.git")) - {backup}
-        self.assertIn(str(second), output)
+        self.assertIn(str(second.resolve()), output)
         for path in (backup, second):
             self.assertEqual(git(path, "log", "-1", "--format=%ae"), OLD)
 
