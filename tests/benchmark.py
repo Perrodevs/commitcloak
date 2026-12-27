@@ -7,9 +7,11 @@ import test_commitcloak as fixtures
 
 class Benchmark(fixtures.CommitCloakTest):
     def test_5000_commits(self):
-        # Avoid concurrent background repacking while fsck reads the temporary remote.
-        fixtures.git(self.remote, "config", "gc.auto", "0")
-        fixtures.git(self.remote, "config", "maintenance.auto", "false")
+        # Run automatic maintenance synchronously so that fsck cannot race
+        # a detached repack removing the pack it just opened.
+        for key, value in (("gc.auto", "6700"), ("maintenance.auto", "true"),
+                           ("gc.autoDetach", "false"), ("maintenance.autoDetach", "false")):
+            fixtures.git(self.remote, "config", key, value)
         stream = bytearray()
         for n in range(5000):
             stream.extend((
@@ -34,6 +36,8 @@ class Benchmark(fixtures.CommitCloakTest):
         self.assertEqual(fixtures.git(self.remote, "rev-parse", "main^{tree}"), tree)
         self.assertEqual(fixtures.git(self.remote, "rev-list", "--count", "main"), "5000")
         self.assertNotIn(fixtures.OLD, fixtures.git(self.remote, "log", "--format=%ae %ce"))
+        for index in (self.remote / "objects" / "pack").glob("*.idx"):
+            fixtures.git(self.remote, "verify-pack", str(index))
         self.assertEqual(fixtures.commitcloak.git(self.remote, "fsck", "--strict", "--no-dangling"), b"")
 
 
