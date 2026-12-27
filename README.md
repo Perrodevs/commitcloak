@@ -1,5 +1,7 @@
 # CommitCloak 0.2.0
 
+![CommitCloak scan results for two fictional repositories](docs/demo.svg)
+
 **Find and remove the personal data your git history gives away.**
 
 [Español](README.es.md)
