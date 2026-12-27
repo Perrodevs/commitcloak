@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 351" width="800" height="351" role="img" aria-labelledby="title desc">
+<title id="title">CommitCloak scan</title>
+<desc id="desc">demo
+  email     pr***@mail.demo.local in 2 commits
+  username  fixture42 in notes.md:1
+  location  sample.jpg
+  find #1   notes.md:2
+
+2 repositories checked, 1 with something to review.</desc>
+<rect x="1" y="1" width="798" height="349" rx="16" fill="#101722" stroke="#536578" stroke-width="2"/>
+<path stroke="#354457" d="M2 46H798"/>
+<circle cx="29" cy="24" r="6" fill="#fa8985"/>
+<circle cx="50" cy="24" r="6" fill="#f8ca72"/>
+<circle cx="71" cy="24" r="6" fill="#6adbb4"/>
+<g font-family="monospace" font-size="19" xml:space="preserve">
+<text x="400" y="30" text-anchor="middle" font-size="16" fill="#bccadc">CommitCloak</text>
+<text x="26" y="83" fill="#70efc6">$ python3 commitcloak.py scan work --find zone-42</text>
+<text x="26" y="112" fill="#a7cdff"></text>
+<text x="26" y="141" fill="#a7cdff">demo</text>
+<text x="26" y="170" fill="#edf3fb">  email     pr***@mail.demo.local in 2 commits</text>
+<text x="26" y="199" fill="#edf3fb">  username  fixture42 in notes.md:1</text>
+<text x="26" y="228" fill="#edf3fb">  location  sample.jpg</text>
+<text x="26" y="257" fill="#edf3fb">  find #1   notes.md:2</text>
+<text x="26" y="286" fill="#a7cdff"></text>
+<text x="26" y="315" fill="#a7cdff">2 repositories checked, 1 with something to review.</text>
+</g>
+</svg>
