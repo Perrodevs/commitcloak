@@ -457,7 +457,12 @@ def clean(args):
     backup = Path(tempfile.mkdtemp(prefix=f"{name}-{time.strftime('%Y%m%d-%H%M%S')}-", dir=backups)) / f"{name}.git"
 
     print(f"Downloading {name}...")
-    git(".", "clone", "-q", "--mirror", source, str(backup))
+    try:
+        git(".", "clone", "-q", "--mirror", source, str(backup))
+    except (CloakError, OSError, KeyboardInterrupt):
+        shutil.rmtree(backup.parent, onerror=retry_readonly)
+        raise
+    print(f"Backup:   {backup.resolve()}", flush=True)
 
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder) / f"{name}.git"
@@ -470,13 +475,13 @@ def clean(args):
             print(warning)
         if not changed:
             shutil.rmtree(backup.parent, onerror=retry_readonly)
+            print("Removed unused backup.")
             if affected:
                 print("Matches only in unmanaged refs, nothing was pushed.")
             else:
                 print("No matching email in the inspected commits and tags.")
             return 0
 
-        print(f"Backup:   {backup}")
         print(f"Commits:  {commits} with your email")
         print(f"Updates:  {', '.join(ref.split('/', 2)[2] for ref in changed)}")
         print("Files:    identical")
@@ -503,7 +508,12 @@ def clean(args):
         for ref, (old, _) in changed.items():
             # refuse to overwrite anything pushed since the download
             push += [f"--force-with-lease={ref}:{old}", f"{ref}:{ref}"]
-        git(work, "push", "-q", "--atomic", "origin", *push)
+        try:
+            git(work, "push", "-q", "--atomic", "origin", *push)
+        except CloakError:
+            if affected:
+                print(warning)
+            raise
     print("Updated the listed branches and tags. Use the new address for future commits.")
     print(f'  git config --global user.email "{args.to}"')
     if affected:

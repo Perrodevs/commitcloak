@@ -445,6 +445,27 @@ class CommitCloakTest(unittest.TestCase):
         self.assertIn("refs/pull/2/head", output)
         self.assertIn("refs/notes/demo", output)
 
+    def test_backup_reported_on_rewrite_failure_and_cancellation(self):
+        commit(self.local, OLD, "base")
+        self.push()
+        with mock.patch.object(commitcloak, "rewrite", side_effect=commitcloak.CloakError("failed")):
+            code, output = self.clean()
+        self.assertEqual(code, 2)
+        backup = next((self.root / "backup").glob("*/demo.git"))
+        self.assertIn(str(backup), output)
+        code, output = self.clean(answer="")
+        self.assertEqual(code, 1)
+        second, = set((self.root / "backup").glob("*/demo.git")) - {backup}
+        self.assertIn(str(second), output)
+        for path in (backup, second):
+            self.assertEqual(git(path, "log", "-1", "--format=%ae"), OLD)
+
+    def test_failed_clone_removes_partial_backup(self):
+        with mock.patch.object(commitcloak, "git", side_effect=commitcloak.CloakError("clone failed")):
+            code, _ = self.clean()
+        self.assertEqual(code, 2)
+        self.assertEqual(list((self.root / "backup").iterdir()), [])
+
     def test_clean_empty_remote(self):
         code, output = self.clean()
         self.assertEqual(code, 0, output)
