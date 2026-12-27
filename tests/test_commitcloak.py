@@ -254,7 +254,9 @@ class CommitCloakTest(unittest.TestCase):
         commit(self.local, OLD, "review")
         git(self.local, "push", "origin", "HEAD:refs/pull/7/head")
         code, output = self.clean()
-        self.assertEqual(code, 2, output)
+        self.assertEqual(code, 0, output)
+        self.assertIn("only in", output)
+        self.assertIn("nothing was pushed", output)
         self.assertIn("refs/notes/commits", output)
         self.assertIn("refs/pull/7/head", output)
         self.assertNotIn("not in this repository", output)
@@ -402,6 +404,31 @@ class CommitCloakTest(unittest.TestCase):
         commitcloak.write_commits(self.remote, pending)
         self.assertEqual(pending, [])
         self.assertEqual(commitcloak.git(self.remote, "cat-file", "commit", oid), raw)
+
+    def test_clean_continues_despite_unmanaged_refs(self):
+        commit(self.local, OLD, "shared")
+        git(self.local, "tag", "release")
+        self.push()
+        refs = ["refs/pull/7/head", "refs/notes/review", "refs/archive/example"]
+        for ref in refs:
+            git(self.local, "push", "origin", "HEAD:" + ref)
+        original = git(self.remote, "rev-parse", "main")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output), \
+                mock.patch("builtins.input", side_effect=lambda _: print("CONFIRMED") or "demo"):
+            code = commitcloak.main(["clean", str(self.remote), "--email", OLD, "--to", NEW,
+                                     "--backup", str(self.root / "backup")])
+        self.assertEqual(code, 0, output.getvalue())
+        before, after = output.getvalue().split("CONFIRMED")
+        for part in (before, after):
+            self.assertIn("https://support.github.com/contact", part)
+            for ref in refs:
+                self.assertIn(ref, part)
+        self.assertNotIn("Done.", after)
+        for ref in refs:
+            self.assertEqual(git(self.remote, "rev-parse", ref), original)
+        for ref in ("main", "release"):
+            self.assertEqual(git(self.remote, "log", "-1", "--format=%ae", ref), NEW)
 
     def test_clean_empty_remote(self):
         code, output = self.clean()

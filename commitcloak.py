@@ -324,9 +324,7 @@ def check_other_refs(repo, pattern):
         ids = text(repo, "rev-list", "--objects", "--no-object-names", ref, "--").splitlines()
         if any(pattern.search(raw) for _, _, raw in objects(repo, ids)):
             affected.append(ref)
-    if affected:
-        raise CloakError("email remains in refs clean cannot rewrite: " +
-                         ", ".join(affected) + ". Review these refs separately. Nothing was pushed.")
+    return affected
 
 
 def write_commits(repo, pending):
@@ -347,9 +345,9 @@ def write_commits(repo, pending):
 
 
 def rewrite(repo, emails, replacement):
-    """Replace emails in every commit and tag. Returns {ref: (old id, new id)}."""
+    """Replace emails in every commit and tag. Return updates, leak count and unmanaged refs."""
     pattern = re.compile(b"|".join(re.escape(email.encode()) for email in emails), re.I)
-    check_other_refs(repo, pattern)
+    affected = check_other_refs(repo, pattern)
     new_ids = {}
 
     history = text(repo, "rev-list", "--reverse", "--topo-order", "--parents", "--branches", "--tags")
@@ -403,7 +401,7 @@ def rewrite(repo, emails, replacement):
     for oid, kind, raw in history_objects(repo):
         if pattern.search(raw):
             raise CloakError(f"verification failed: email remains in {kind.decode()} {oid[:10]}, nothing was pushed")
-    return changed, len(leaking)
+    return changed, len(leaking), affected
 
 
 def retry_readonly(function, path, error):
@@ -433,10 +431,18 @@ def clean(args):
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder) / f"{name}.git"
         shutil.copytree(backup, work)
-        changed, commits = rewrite(work, args.email, args.to)
+        changed, commits, affected = rewrite(work, args.email, args.to)
+        warning = "Warning: matching email remains in these unchanged refs: " + ", ".join(affected)
+        if any(ref.startswith("refs/pull/") for ref in affected):
+            warning += "\nFor read-only pull request refs, contact https://support.github.com/contact"
+        if affected:
+            print(warning)
         if not changed:
             shutil.rmtree(backup.parent, onerror=retry_readonly)
-            print("No matching email in the inspected commits and tags.")
+            if affected:
+                print("Matches only in unmanaged refs, nothing was pushed.")
+            else:
+                print("No matching email in the inspected commits and tags.")
             return 0
 
         print(f"Backup:   {backup}")
@@ -445,6 +451,8 @@ def clean(args):
         print("Files:    identical")
         if args.dry_run:
             print("Dry run, nothing was pushed.")
+            if affected:
+                print(warning)
             return 0
 
         print("\nThis replaces the history of the remote repository.")
@@ -455,6 +463,8 @@ def clean(args):
             answer = ""
         if answer.strip() != name:
             print("Cancelled, nothing was pushed.")
+            if affected:
+                print(warning)
             return 1
 
         subprocess.run(["git", "-C", str(work), "config", "--unset-all", "remote.origin.mirror"], capture_output=True)
@@ -463,8 +473,10 @@ def clean(args):
             # refuse to overwrite anything pushed since the download
             push += [f"--force-with-lease={ref}:{old}", f"{ref}:{ref}"]
         git(work, "push", "-q", "--atomic", "origin", *push)
-    print("Done. New commits need the new address too:")
+    print("Updated the listed branches and tags. Use the new address for future commits.")
     print(f'  git config --global user.email "{args.to}"')
+    if affected:
+        print(warning)
     return 0
 
 
