@@ -348,6 +348,7 @@ class CommitCloakTest(unittest.TestCase):
         allowed = self.root / "allowed"
         allowed.write_bytes(b"fixture " + key.with_suffix(".pub").read_bytes())
         for field, value in [("user.name", "Fixture"), ("user.email", NEW), ("gpg.format", "ssh"),
+                             ("gpg.ssh.program", "ssh-keygen"),
                              ("user.signingkey", key.as_posix()),
                              ("gpg.ssh.allowedSignersFile", allowed.as_posix())]:
             git(self.local, "config", field, value)
