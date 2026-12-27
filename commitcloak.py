@@ -318,11 +318,42 @@ def history_objects(repo):
 
 def check_other_refs(repo, pattern):
     affected = []
+    command = ["git", "--no-replace-objects", "-C", str(repo)]
     for ref in text(repo, "for-each-ref", "--format=%(refname)").splitlines():
         if ref.startswith(("refs/heads/", "refs/tags/")):
             continue
-        ids = text(repo, "rev-list", "--objects", "--no-object-names", ref, "--").splitlines()
-        if any(pattern.search(raw) for _, _, raw in objects(repo, ids)):
+        pull = ref.startswith("refs/pull/")
+        walk = ["rev-list", "--objects", "--no-object-names"]
+        if pull:
+            walk.append("--filter=tree:0")
+        # Stream both the object list and the contents. Keep enough bytes to
+        # match an escaped literal that straddles two chunks of a large note.
+        found = False
+        with subprocess.Popen(command + walk + [ref, "--"], stdout=subprocess.PIPE) as revs:
+            with subprocess.Popen(command + ["cat-file", "--batch"], stdin=revs.stdout,
+                                  stdout=subprocess.PIPE) as batch:
+                revs.stdout.close()
+                for header in batch.stdout:
+                    fields = header.split()
+                    if len(fields) != 3 or not fields[2].isdigit():
+                        raise CloakError(f"could not inspect {ref}, nothing was pushed")
+                    inspect = not pull or fields[1] in (b"commit", b"tag")
+                    remaining = int(fields[2])
+                    tail = b""
+                    while remaining:
+                        block = batch.stdout.read(min(65536, remaining))
+                        if not block:
+                            raise CloakError(f"incomplete object in {ref}, nothing was pushed")
+                        remaining -= len(block)
+                        if inspect and not found:
+                            chunk = tail + block
+                            found = bool(pattern.search(chunk))
+                            tail = chunk[-len(pattern.pattern):]
+                    if batch.stdout.read(1) != b"\n":
+                        raise CloakError(f"incomplete object in {ref}, nothing was pushed")
+        if revs.returncode or batch.returncode:
+            raise CloakError(f"could not inspect {ref}, nothing was pushed")
+        if found:
             affected.append(ref)
     return affected
 

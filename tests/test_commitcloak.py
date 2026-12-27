@@ -430,6 +430,20 @@ class CommitCloakTest(unittest.TestCase):
         for ref in ("main", "release"):
             self.assertEqual(git(self.remote, "log", "-1", "--format=%ae", ref), NEW)
 
+    def test_pull_ignores_file_contents_but_notes_cross_chunk_boundary(self):
+        (self.local / "sample").write_bytes(b"x" * 65532 + OLD.upper().encode())
+        commit(self.local, NEW, "base")
+        git(self.local, "push", "origin", "HEAD:refs/pull/1/head")
+        git(self.local, "push", "origin", "HEAD:refs/notes/demo")
+        git(self.local, "-c", "user.name=Fixture", "-c", f"user.email={OLD}",
+            "tag", "-a", "annotation", "-m", "note")
+        git(self.local, "push", "origin", "refs/tags/annotation:refs/pull/2/head")
+        code, output = self.clean()
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("refs/pull/1/head", output)
+        self.assertIn("refs/pull/2/head", output)
+        self.assertIn("refs/notes/demo", output)
+
     def test_clean_empty_remote(self):
         code, output = self.clean()
         self.assertEqual(code, 0, output)
